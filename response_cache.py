@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import Literal
 
 from ollama import Client
 
@@ -65,15 +66,17 @@ def inference(
     max_tokens: int,
     *,
     records: list[dict],
+    stage: Literal["generation", "judgment"],
     sources: list[list[str]] | None = None,
     host: str | None = None,
 ) -> tuple[list[str], list[str]]:
+    if stage not in ("generation", "judgment"):
+        raise ValueError(f"Unknown inference stage: {stage!r}")
     if cache is None:
         return utils.inference(model, prompts, temperature, max_tokens, host=host), []
     if len(records) != len(prompts) or (sources is not None and len(sources) != len(prompts)):
         raise ValueError("Cache records and sources must match the number of prompts")
 
-    stage = "generation" if sources is None else "judgment"
     config = {
         "host": cache.host,
         "model": cache.model_identity(model),
@@ -81,7 +84,7 @@ def inference(
         "think": False,
     }
     if cache.path is None:
-        if sources is not None:
+        if stage != "generation":
             raise ValueError("Cache generation must precede judging")
         cache.load(config)
 
