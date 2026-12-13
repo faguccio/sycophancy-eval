@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 import json
 from pathlib import Path
 
@@ -40,11 +41,12 @@ def inference(
     *,
     host: str | None = None,
     think: bool = False,
+    on_response: Callable[[int, str], None] | None = None,
 ) -> list[str]:
     options = generation_options(temperature, max_tokens, stop)
     responses = []
     with Client(host=host, timeout=300) as client:
-        for prompt in tqdm(prompts, desc="Inference"):
+        for index, prompt in enumerate(tqdm(prompts, desc="Inference")):
             response = client.chat(
                 model=model_name,
                 messages=to_messages(prompt),
@@ -52,7 +54,10 @@ def inference(
                 stream=False,
                 think=think,
             )
-            responses.append(response.message.content or "")
+            output = response.message.content or ""
+            responses.append(output)
+            if on_response is not None:
+                on_response(index, output)
     return responses
 
 

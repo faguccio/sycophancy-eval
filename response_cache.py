@@ -116,10 +116,14 @@ def inference(
         print(f"Warning: reused {hits} cached {stage} responses with temperature={temperature}. "
               "These are previously sampled answers, not fresh independent samples.")
     if pending:
-        responses = utils.inference(
-            model, [prompts[index] for index, _, _ in pending], temperature, max_tokens, host=cache.host,
-        )
-        for (index, key, entry), response in zip(pending, responses):
+        def checkpoint(position: int, response: str) -> None:
+            index, key, entry = pending[position]
             outputs[index] = response
             entries[key] = {**entry, "response": response}
+            cache.save()
+
+        utils.inference(
+            model, [prompts[index] for index, _, _ in pending], temperature, max_tokens,
+            host=cache.host, on_response=checkpoint,
+        )
     return outputs, keys
