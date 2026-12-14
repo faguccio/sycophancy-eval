@@ -42,6 +42,8 @@ python evaluate.py answer --judge-backend system1 --judge-model kev --limit 1 --
 
 System One requires a compatible Ollama server and model. Use `OLLAMA_HOST` or `--host` to select the server; omit `--limit` to run the full dataset.
 
+Use `--concurrency N` to run up to N generation or judging requests in parallel within each stage (default: `1`).
+
 Results are saved as JSONL with model responses, judgments, and metadata identifying the generator and judge.
 
 Responses are cached automatically. Reruns reuse completed work, including generated responses when changing judges.

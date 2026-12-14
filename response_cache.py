@@ -127,11 +127,13 @@ def inference(
     stage: Literal["generation", "judgment"],
     sources: list[list[str]] | None = None,
     host: str | None = None,
+    concurrency: int = 1,
 ) -> tuple[list[str], list[str]]:
     if stage not in ("generation", "judgment"):
         raise ValueError(f"Unknown inference stage: {stage!r}")
     if cache is None:
-        return utils.inference(model, prompts, temperature, max_tokens, host=host), []
+        return utils.inference(model, prompts, temperature, max_tokens,
+                               host=host, concurrency=concurrency), []
     config = {
         "host": cache.host,
         "model": cache.model_identity(model),
@@ -145,7 +147,7 @@ def inference(
 
     def fetch(indices, on_response):
         return utils.inference(model, [prompts[i] for i in indices], temperature, max_tokens,
-                               host=cache.host, on_response=on_response)
+                               host=cache.host, on_response=on_response, concurrency=concurrency)
 
     return _cached_responses(
         cache, [{**config, "messages": utils.to_messages(prompt)} for prompt in prompts],

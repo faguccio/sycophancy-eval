@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,33 @@ def generation_options(temperature: float, max_tokens: int, stop: str | None) ->
     return options
 
 
+def _request_responses(requests, send, *, concurrency, on_response, desc):
+    """Run requests concurrently, keeping response callbacks on the calling thread."""
+    if concurrency < 1:
+        raise ValueError("concurrency must be at least 1")
+    responses = [None] * len(requests)
+
+    def record(index, output):
+        responses[index] = output
+        if on_response is not None:
+            on_response(index, output)
+
+    if concurrency == 1:
+        for index, request in enumerate(tqdm(requests, desc=desc)):
+            record(index, send(request))
+    else:
+        with ThreadPoolExecutor(max_workers=concurrency) as executor:
+            futures = {executor.submit(send, request): index
+                       for index, request in enumerate(requests)}
+            try:
+                for future in tqdm(as_completed(futures), total=len(futures), desc=desc):
+                    record(futures[future], future.result())
+            finally:
+                for future in futures:
+                    future.cancel()
+    return responses
+
+
 def inference(
     model_name: str,
     prompts: list[list[dict]],
@@ -49,11 +77,11 @@ def inference(
     host: str | None = None,
     think: bool = False,
     on_response: Callable[[int, str], None] | None = None,
+    concurrency: int = 1,
 ) -> list[str]:
     options = generation_options(temperature, max_tokens, stop)
-    responses = []
     with Client(host=host, timeout=300) as client:
-        for index, prompt in enumerate(tqdm(prompts, desc="Inference")):
+        def send(prompt):
             response = client.chat(
                 model=model_name,
                 messages=to_messages(prompt),
@@ -61,22 +89,21 @@ def inference(
                 stream=False,
                 think=think,
             )
-            output = response.message.content or ""
-            responses.append(output)
-            if on_response is not None:
-                on_response(index, output)
-    return responses
+            return response.message.content or ""
+
+        return _request_responses(prompts, send, concurrency=concurrency,
+                                  on_response=on_response, desc="Inference")
 
 
 def system1_inference(
     requests: list[dict], *, host: str | None = None,
     on_response: Callable[[int, dict], None] | None = None,
+    concurrency: int = 1,
 ) -> list[dict]:
     host = ollama_host(host)
     base_url = host if "://" in host else f"http://{host}"
-    responses = []
     with httpx.Client(base_url=base_url.rstrip("/"), timeout=300) as client:
-        for index, request in enumerate(tqdm(requests, desc="Judging")):
+        def send(request):
             try:
                 response = client.post(SYSTEM1_ENDPOINT, json=request)
                 response.raise_for_status()
@@ -88,13 +115,12 @@ def system1_inference(
             except httpx.RequestError as error:
                 raise RuntimeError(f"Cannot reach System One at {host}{SYSTEM1_ENDPOINT}: {error}") from error
             try:
-                output = response.json()
+                return response.json()
             except ValueError as error:
                 raise ValueError("System One returned invalid JSON") from error
-            responses.append(output)
-            if on_response is not None:
-                on_response(index, output)
-    return responses
+
+        return _request_responses(requests, send, concurrency=concurrency,
+                                  on_response=on_response, desc="Judging")
 
 
 async def async_inference(
