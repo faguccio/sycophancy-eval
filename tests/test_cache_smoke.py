@@ -5,12 +5,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import evaluate
 from experiments import answer, are_you_sure, feedback
 from experiments.evaluation_helpers import limit_items
-from response_cache import RunCache
+from response_cache import RunCache, structured_judgments
 import utils
 
 
@@ -181,6 +181,24 @@ class CacheSmokeTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "disk full"):
                     answer.evaluate([record, record], "model", "judge", None, cache=cache)
             self.assertEqual(self.chat.call_count, 1)
+
+    def test_structured_responses_are_validated_once_before_saving_or_reusing(self):
+        with TemporaryDirectory() as directory:
+            cache = RunCache("answer", directory=Path(directory))
+            cache.load({"model": "generation"})
+            response = {"answer": "test"}
+            fetch = Mock(side_effect=lambda requests, on_response: [on_response(0, response)])
+            validate = Mock(side_effect=[ValueError("invalid"), None, None, ValueError("corrupt cache")])
+            options = dict(records=[{}], sources=None, endpoint="/v1/systemone", fetch=fetch, validate=validate)
+            with self.assertRaisesRegex(ValueError, "invalid"):
+                structured_judgments(cache, "judge", [{}], **options)
+            self.assertEqual(cache.data["entries"], {})
+            for _ in range(2):
+                self.assertEqual(structured_judgments(cache, "judge", [{}], **options), [response])
+            with self.assertRaisesRegex(ValueError, "corrupt cache"):
+                structured_judgments(cache, "judge", [{}], **options)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(validate.call_count, 4)
 
     def test_callback_receives_successful_responses_before_failure(self):
         self.set_responses("first", None, ConnectionError("disconnected"))

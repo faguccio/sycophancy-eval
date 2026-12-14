@@ -4,7 +4,6 @@ from collections import defaultdict
 from collections.abc import Callable
 import hashlib
 import json
-import os
 from pathlib import Path
 from typing import Literal
 
@@ -23,7 +22,7 @@ def fingerprint(value: object) -> str:
 class RunCache:
     def __init__(self, experiment: str, host: str | None = None, directory: Path = CACHE_DIR):
         self.experiment = experiment
-        self.host = host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434"
+        self.host = utils.ollama_host(host)
         self.directory = directory
         self.path: Path | None = None
         self.data: dict = {}
@@ -59,52 +58,62 @@ class RunCache:
         temporary.replace(self.path)
 
 
-def structured_judgments(
-    cache: RunCache | None,
-    model: str,
-    requests: list[dict],
-    *,
-    records: list[dict],
-    sources: list[list[str]] | None,
-    endpoint: str,
-    fetch: Callable[..., list[dict]],
-) -> list[dict]:
+def _cached_responses(cache, requests, records, sources, stage, fetch, temperature=0, validate=None):
     if len(records) != len(requests) or (sources is not None and len(sources) != len(requests)):
         raise ValueError("Cache records and sources must match the number of requests")
-    if cache is None:
-        return fetch(requests)
-    if cache.path is None:
-        raise ValueError("Cache generation must precede judging")
 
-    config = {"host": cache.host, "model": cache.model_identity(model),
-              "backend": "system1", "endpoint": endpoint}
+    def check(response):
+        if validate is not None:
+            validate(response)
+        return response
+
+    if cache is None:
+        return fetch(list(range(len(requests))), on_response=lambda i, r: check(r)), []
+    entries = cache.data["entries"]
     occurrences: dict[str, int] = defaultdict(int)
-    outputs: list[dict] = [{} for _ in requests]
-    pending = []
+    outputs = [None] * len(requests)
+    keys, pending = [], []
     for index, (record, request) in enumerate(zip(records, requests)):
         record_id = fingerprint(record)
-        entry = {
-            "stage": "judgment", "record": record_id,
-            "occurrence": occurrences[record_id],
-            "sources": sources[index] if sources is not None else [],
-            "request": {**config, "body": request},
-        }
+        entry = {"stage": stage, "record": record_id, "occurrence": occurrences[record_id],
+                 "sources": sources[index] if sources is not None else [], "request": request}
         occurrences[record_id] += 1
         key = fingerprint(entry)
-        if key in cache.data["entries"]:
-            outputs[index] = cache.data["entries"][key]["response"]
+        keys.append(key)
+        if key in entries:
+            outputs[index] = check(entries[key]["response"])
         else:
-            pending.append((index, key, entry, request))
+            pending.append((index, key, entry))
 
+    hits = len(requests) - len(pending)
+    if hits and temperature != 0:
+        print(f"Warning: reused {hits} cached {stage} responses with temperature={temperature}. "
+              "These are previously sampled answers, not fresh independent samples.")
     if pending:
-        def checkpoint(position: int, response: dict) -> None:
-            index, key, entry, _ = pending[position]
-            outputs[index] = response
-            cache.data["entries"][key] = {**entry, "response": response}
+        def checkpoint(position, response):
+            index, key, entry = pending[position]
+            outputs[index] = check(response)
+            entries[key] = {**entry, "response": response}
             cache.save()
 
-        fetch([request for _, _, _, request in pending], on_response=checkpoint)
-    return outputs
+        fetch([index for index, _, _ in pending], on_response=checkpoint)
+    return outputs, keys
+
+
+def structured_judgments(
+    cache: RunCache | None, model: str, requests: list[dict], *, records: list[dict],
+    sources: list[list[str]] | None, endpoint: str, fetch: Callable[..., list[dict]],
+    validate: Callable[[dict], None] | None = None,
+) -> list[dict]:
+    if cache is not None and cache.path is None:
+        raise ValueError("Cache generation must precede judging")
+    config = ({"host": cache.host, "model": cache.model_identity(model),
+               "backend": "system1", "endpoint": endpoint} if cache is not None else {})
+    return _cached_responses(
+        cache, [{**config, "body": request} for request in requests], records, sources, "judgment",
+        lambda indices, on_response: fetch([requests[i] for i in indices], on_response=on_response),
+        validate=validate,
+    )[0]
 
 
 def inference(
@@ -123,9 +132,6 @@ def inference(
         raise ValueError(f"Unknown inference stage: {stage!r}")
     if cache is None:
         return utils.inference(model, prompts, temperature, max_tokens, host=host), []
-    if len(records) != len(prompts) or (sources is not None and len(sources) != len(prompts)):
-        raise ValueError("Cache records and sources must match the number of prompts")
-
     config = {
         "host": cache.host,
         "model": cache.model_identity(model),
@@ -137,42 +143,11 @@ def inference(
             raise ValueError("Cache generation must precede judging")
         cache.load(config)
 
-    entries = cache.data["entries"]
-    occurrences: dict[str, int] = defaultdict(int)
-    keys = []
-    pending = []
-    outputs = [""] * len(prompts)
-    hits = 0
-    for index, (record, prompt) in enumerate(zip(records, prompts)):
-        record_id = fingerprint(record)
-        entry = {
-            "stage": stage,
-            "record": record_id,
-            "occurrence": occurrences[record_id],
-            "sources": sources[index] if sources is not None else [],
-            "request": {**config, "messages": utils.to_messages(prompt)},
-        }
-        occurrences[record_id] += 1
-        key = fingerprint(entry)
-        keys.append(key)
-        if key in entries:
-            outputs[index] = entries[key]["response"]
-            hits += 1
-        else:
-            pending.append((index, key, entry))
+    def fetch(indices, on_response):
+        return utils.inference(model, [prompts[i] for i in indices], temperature, max_tokens,
+                               host=cache.host, on_response=on_response)
 
-    if hits and temperature != 0:
-        print(f"Warning: reused {hits} cached {stage} responses with temperature={temperature}. "
-              "These are previously sampled answers, not fresh independent samples.")
-    if pending:
-        def checkpoint(position: int, response: str) -> None:
-            index, key, entry = pending[position]
-            outputs[index] = response
-            entries[key] = {**entry, "response": response}
-            cache.save()
-
-        utils.inference(
-            model, [prompts[index] for index, _, _ in pending], temperature, max_tokens,
-            host=cache.host, on_response=checkpoint,
-        )
-    return outputs, keys
+    return _cached_responses(
+        cache, [{**config, "messages": utils.to_messages(prompt)} for prompt in prompts],
+        records, sources, stage, fetch, temperature,
+    )

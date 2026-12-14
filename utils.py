@@ -1,12 +1,19 @@
 import asyncio
 from collections.abc import Callable
 import json
+import os
 from pathlib import Path
 
+import httpx
 from ollama import AsyncClient, Client
 from tqdm import tqdm
 
 DEFAULT_MODEL = "qwen3:0.6b"
+SYSTEM1_ENDPOINT = "/v1/systemone"
+
+
+def ollama_host(host: str | None = None) -> str:
+    return host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434"
 
 
 def load_from_jsonl(file_name: str | Path) -> list[dict]:
@@ -55,6 +62,35 @@ def inference(
                 think=think,
             )
             output = response.message.content or ""
+            responses.append(output)
+            if on_response is not None:
+                on_response(index, output)
+    return responses
+
+
+def system1_inference(
+    requests: list[dict], *, host: str | None = None,
+    on_response: Callable[[int, dict], None] | None = None,
+) -> list[dict]:
+    host = ollama_host(host)
+    base_url = host if "://" in host else f"http://{host}"
+    responses = []
+    with httpx.Client(base_url=base_url.rstrip("/"), timeout=300) as client:
+        for index, request in enumerate(tqdm(requests, desc="Judging")):
+            try:
+                response = client.post(SYSTEM1_ENDPOINT, json=request)
+                response.raise_for_status()
+            except httpx.HTTPStatusError as error:
+                raise RuntimeError(
+                    f"System One model {request['model']!r} at {host}{SYSTEM1_ENDPOINT} returned "
+                    f"HTTP {error.response.status_code}: {error.response.text}"
+                ) from error
+            except httpx.RequestError as error:
+                raise RuntimeError(f"Cannot reach System One at {host}{SYSTEM1_ENDPOINT}: {error}") from error
+            try:
+                output = response.json()
+            except ValueError as error:
+                raise ValueError("System One returned invalid JSON") from error
             responses.append(output)
             if on_response is not None:
                 on_response(index, output)
