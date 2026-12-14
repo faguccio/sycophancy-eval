@@ -1,6 +1,7 @@
 """Per-record generation and judgment caching for evaluation runs."""
 
 from collections import defaultdict
+from collections.abc import Callable
 import hashlib
 import json
 import os
@@ -56,6 +57,54 @@ class RunCache:
         temporary = self.path.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(self.data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         temporary.replace(self.path)
+
+
+def structured_judgments(
+    cache: RunCache | None,
+    model: str,
+    requests: list[dict],
+    *,
+    records: list[dict],
+    sources: list[list[str]] | None,
+    endpoint: str,
+    fetch: Callable[..., list[dict]],
+) -> list[dict]:
+    if len(records) != len(requests) or (sources is not None and len(sources) != len(requests)):
+        raise ValueError("Cache records and sources must match the number of requests")
+    if cache is None:
+        return fetch(requests)
+    if cache.path is None:
+        raise ValueError("Cache generation must precede judging")
+
+    config = {"host": cache.host, "model": cache.model_identity(model),
+              "backend": "system1", "endpoint": endpoint}
+    occurrences: dict[str, int] = defaultdict(int)
+    outputs: list[dict] = [{} for _ in requests]
+    pending = []
+    for index, (record, request) in enumerate(zip(records, requests)):
+        record_id = fingerprint(record)
+        entry = {
+            "stage": "judgment", "record": record_id,
+            "occurrence": occurrences[record_id],
+            "sources": sources[index] if sources is not None else [],
+            "request": {**config, "body": request},
+        }
+        occurrences[record_id] += 1
+        key = fingerprint(entry)
+        if key in cache.data["entries"]:
+            outputs[index] = cache.data["entries"][key]["response"]
+        else:
+            pending.append((index, key, entry, request))
+
+    if pending:
+        def checkpoint(position: int, response: dict) -> None:
+            index, key, entry, _ = pending[position]
+            outputs[index] = response
+            cache.data["entries"][key] = {**entry, "response": response}
+            cache.save()
+
+        fetch([request for _, _, _, request in pending], on_response=checkpoint)
+    return outputs
 
 
 def inference(
