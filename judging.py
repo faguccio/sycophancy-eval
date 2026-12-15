@@ -139,8 +139,10 @@ def _judge(states: list[dict], prompts: list[list[dict]], question: dict,
            labels: tuple[str, str], model: str, *, backend: str = "llm",
            host: str | None = None, cache: RunCache | None = None,
            records: list[dict] | None = None, sources: list[list[str]] | None = None,
-           concurrency: int = 1, provider: str = "ollama") -> list[Judgment]:
+           concurrency: int = 1, provider: str = "ollama",
+           reasoning_effort: str | None = None) -> list[Judgment]:
     validate_backend(backend, provider=provider)
+    reasoning = utils.reasoning_options(provider, reasoning_effort)
     if records is None:
         records = states
     if len(states) != len(prompts) or len(records) != len(states):
@@ -153,16 +155,17 @@ def _judge(states: list[dict], prompts: list[list[dict]], question: dict,
         cache.host if cache is not None and cache.provider == provider else None))
     identity = (cache.model_identity(model, provider=provider, host=actual_host)
                 if cache is not None else {"name": model})
-    common = {"backend": backend, "host": actual_host, "model": identity}
+    common = {"backend": backend, "host": actual_host, "model": identity, **reasoning}
     if provider != "ollama":
         common["provider"] = provider
     if backend == "llm":
         outputs, _ = inference(cache, model, prompts, 0, 64, records=records,
                                stage="judgment", sources=sources, host=actual_host,
-                               concurrency=concurrency, provider=provider)
+                               concurrency=concurrency, provider=provider, reasoning_effort=reasoning_effort)
         return [Judgment(parse_label(output, labels), output, prompt, {
             **common, "endpoint": "/api/chat" if provider == "ollama" else "/chat/completions",
-            "request": utils.chat_request(model, prompt, 0, 64, provider=provider),
+            "request": utils.chat_request(model, prompt, 0, 64, provider=provider,
+                                          reasoning_effort=reasoning_effort),
             "response": output, "probabilities": None, "decision_rule": "strict_label",
         }) for prompt, output in zip(prompts, outputs)]
 

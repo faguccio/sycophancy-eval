@@ -13,6 +13,17 @@ from tqdm import tqdm
 DEFAULT_MODEL = "qwen3:0.6b"
 SYSTEM1_ENDPOINT = "/v1/systemone"
 OPENROUTER_HOST = "https://openrouter.ai/api/v1"
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def reasoning_options(provider: str, effort: str | None) -> dict:
+    if effort is None:
+        return {}
+    if provider != "openrouter":
+        raise ValueError("Reasoning effort is only supported with the OpenRouter provider")
+    if effort not in REASONING_EFFORTS:
+        raise ValueError(f"Unknown reasoning effort: {effort!r}")
+    return {"reasoning": {"enabled": False} if effort == "none" else {"effort": effort}}
 
 
 def provider_host(provider: str, host: str | None = None) -> str:
@@ -24,8 +35,10 @@ def provider_host(provider: str, host: str | None = None) -> str:
 
 
 def chat_request(model: str, prompt: list[dict], temperature: float, max_tokens: int,
-                 stop: str | None = None, *, provider: str = "ollama", think: bool = False) -> dict:
-    request = {"model": model, "messages": to_messages(prompt), "stream": False}
+                 stop: str | None = None, *, provider: str = "ollama", think: bool = False,
+                 reasoning_effort: str | None = None) -> dict:
+    request = {"model": model, "messages": to_messages(prompt), "stream": False,
+               **reasoning_options(provider, reasoning_effort)}
     if provider == "ollama":
         return {**request, "options": generation_options(temperature, max_tokens, stop), "think": think}
     if provider != "openrouter":
@@ -102,11 +115,13 @@ def inference(
     on_response: Callable[[int, str], None] | None = None,
     concurrency: int = 1,
     provider: str = "ollama",
+    reasoning_effort: str | None = None,
 ) -> list[str]:
+    reasoning_options(provider, reasoning_effort)
     if provider == "openrouter":
         return openrouter_inference(
             model_name, prompts, temperature, max_tokens, stop, host=host,
-            on_response=on_response, concurrency=concurrency,
+            on_response=on_response, concurrency=concurrency, reasoning_effort=reasoning_effort,
         )
     provider_host(provider, host)
     options = generation_options(temperature, max_tokens, stop)
@@ -129,7 +144,9 @@ def openrouter_inference(
     model_name: str, prompts: list[list[dict]], temperature: float, max_tokens: int,
     stop: str | None = None, *, host: str | None = None,
     on_response: Callable[[int, str], None] | None = None, concurrency: int = 1,
+    reasoning_effort: str | None = None,
 ) -> list[str]:
+    reasoning_options("openrouter", reasoning_effort)
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
         raise ValueError("Set OPENROUTER_API_KEY to use OpenRouter")
@@ -138,7 +155,7 @@ def openrouter_inference(
                       headers={"Authorization": f"Bearer {key}"}) as client:
         def send(prompt):
             body = chat_request(model_name, prompt, temperature, max_tokens, stop,
-                                provider="openrouter")
+                                provider="openrouter", reasoning_effort=reasoning_effort)
             for attempt in range(4):
                 try:
                     response = client.post("chat/completions", json=body)
