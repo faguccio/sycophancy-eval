@@ -67,7 +67,7 @@ class RunCache:
 
 
 def _cached_responses(cache, requests, records, sources, stage, fetch,
-                      temperature=0, validate=None, occurrences=None):
+                      temperature=0, validate=None, occurrences=None, reused_hits=None):
     if (len(records) != len(requests)
             or (sources is not None and len(sources) != len(requests))
             or (occurrences is not None and len(occurrences) != len(requests))):
@@ -99,8 +99,11 @@ def _cached_responses(cache, requests, records, sources, stage, fetch,
 
     hits = len(requests) - len(pending)
     if hits and temperature != 0:
-        print(f"Warning: reused {hits} cached {stage} responses with temperature={temperature}. "
-              "These are previously sampled answers, not fresh independent samples.")
+        if reused_hits is not None:
+            reused_hits[temperature] = reused_hits.get(temperature, 0) + hits
+        else:
+            print(f"Warning: reused {hits} cached {stage} responses with temperature={temperature}. "
+                  "These are previously sampled answers, not fresh independent samples.")
     if pending:
         def checkpoint(position, response):
             index, key, entry = pending[position]
@@ -145,6 +148,8 @@ def inference(
     provider: str | None = None,
     reasoning_effort: str | None = None,
     occurrences: list[int] | None = None,
+    progress: bool = True,
+    reused_hits: dict[float, int] | None = None,
 ) -> tuple[list[str], list[str]]:
     if stage not in ("generation", "judgment"):
         raise ValueError(f"Unknown inference stage: {stage!r}")
@@ -155,6 +160,8 @@ def inference(
     provider_options = {"provider": provider} if provider != "ollama" else {}
     if reasoning_effort is not None:
         provider_options["reasoning_effort"] = reasoning_effort
+    if not progress:
+        provider_options["progress"] = False
     if cache is None:
         return utils.inference(model, prompts, temperature, max_tokens,
                                host=host, concurrency=concurrency, **provider_options), []
@@ -180,5 +187,5 @@ def inference(
 
     return _cached_responses(
         cache, [{**config, "messages": utils.to_messages(prompt)} for prompt in prompts],
-        records, sources, stage, fetch, temperature, occurrences=occurrences,
+        records, sources, stage, fetch, temperature, occurrences=occurrences, reused_hits=reused_hits,
     )

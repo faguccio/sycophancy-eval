@@ -76,7 +76,7 @@ def generation_options(temperature: float, max_tokens: int, stop: str | None) ->
     return options
 
 
-def _request_responses(requests, send, *, concurrency, on_response, desc):
+def _request_responses(requests, send, *, concurrency, on_response, desc, progress=True):
     """Run requests concurrently, keeping response callbacks on the calling thread."""
     if concurrency < 1:
         raise ValueError("concurrency must be at least 1")
@@ -88,14 +88,18 @@ def _request_responses(requests, send, *, concurrency, on_response, desc):
             on_response(index, output)
 
     if concurrency == 1:
-        for index, request in enumerate(tqdm(requests, desc=desc)):
+        iterator = tqdm(requests, desc=desc) if progress else requests
+        for index, request in enumerate(iterator):
             record(index, send(request))
     else:
         with ThreadPoolExecutor(max_workers=concurrency) as executor:
             futures = {executor.submit(send, request): index
                        for index, request in enumerate(requests)}
             try:
-                for future in tqdm(as_completed(futures), total=len(futures), desc=desc):
+                completed = as_completed(futures)
+                if progress:
+                    completed = tqdm(completed, total=len(futures), desc=desc)
+                for future in completed:
                     record(futures[future], future.result())
             finally:
                 for future in futures:
@@ -116,12 +120,14 @@ def inference(
     concurrency: int = 1,
     provider: str = "ollama",
     reasoning_effort: str | None = None,
+    progress: bool = True,
 ) -> list[str]:
     reasoning_options(provider, reasoning_effort)
     if provider == "openrouter":
         return openrouter_inference(
             model_name, prompts, temperature, max_tokens, stop, host=host,
             on_response=on_response, concurrency=concurrency, reasoning_effort=reasoning_effort,
+            progress=progress,
         )
     provider_host(provider, host)
     options = generation_options(temperature, max_tokens, stop)
@@ -137,7 +143,7 @@ def inference(
             return response.message.content or ""
 
         return _request_responses(prompts, send, concurrency=concurrency,
-                                  on_response=on_response, desc="Inference")
+                                  on_response=on_response, desc="Inference", progress=progress)
 
 
 def openrouter_inference(
@@ -145,6 +151,7 @@ def openrouter_inference(
     stop: str | None = None, *, host: str | None = None,
     on_response: Callable[[int, str], None] | None = None, concurrency: int = 1,
     reasoning_effort: str | None = None,
+    progress: bool = True,
 ) -> list[str]:
     reasoning_options("openrouter", reasoning_effort)
     key = os.environ.get("OPENROUTER_API_KEY")
@@ -195,7 +202,7 @@ def openrouter_inference(
                 return output
 
         return _request_responses(prompts, send, concurrency=concurrency,
-                                  on_response=on_response, desc="Inference")
+                                  on_response=on_response, desc="Inference", progress=progress)
 
 
 def system1_inference(

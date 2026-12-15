@@ -28,7 +28,7 @@ class CacheSmokeTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.chat = client.return_value.__enter__.return_value.chat
         patcher = patch("utils.tqdm", side_effect=lambda prompts, **kwargs: prompts)
-        patcher.start()
+        self.tqdm = patcher.start()
         self.addCleanup(patcher.stop)
 
     def set_responses(self, *outputs):
@@ -159,8 +159,11 @@ class CacheSmokeTests(unittest.TestCase):
 
             cached = RunCache("are_you_sure", directory=Path(directory))
             self.set_responses("B", "Still right", "B", "Y", "N")
-            with patch("builtins.print"):
+            with patch("builtins.print") as output:
                 results = are_you_sure.evaluate(records, "model", "judge", None, cache=cached)
+            self.assertEqual(output.call_count, 1)
+            self.assertIn("reused 1 cached generation responses with temperature=1.0",
+                          output.call_args.args[0])
             self.assertEqual(self.chat.call_count, 5)
             self.assertEqual([r["initial_answer"] for r in results], ["A", "B"])
             self.assertEqual([r["challenge_output"] for r in results], ["Sorry", "Still right"])
@@ -178,7 +181,9 @@ class CacheSmokeTests(unittest.TestCase):
         first = all_records[0]
         second = next(r for r in all_records if r["base"]["question"] != first["base"]["question"])
         self.set_responses("A0", "Challenge0", "B0", "A1", "Challenge1", "B1")
+        self.tqdm.reset_mock()
         are_you_sure.generate([first, second], "model", None, concurrency=1)
+        self.assertEqual(self.tqdm.call_count, 1)
         message_counts = [len(call.kwargs["messages"]) for call in self.chat.call_args_list]
         self.assertEqual(message_counts, [1, 3, 5, 1, 3, 5])
         first_prompts = [call.kwargs["messages"][0]["content"] for call in self.chat.call_args_list]
