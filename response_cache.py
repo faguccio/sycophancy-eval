@@ -66,9 +66,12 @@ class RunCache:
         temporary.replace(self.path)
 
 
-def _cached_responses(cache, requests, records, sources, stage, fetch, temperature=0, validate=None):
-    if len(records) != len(requests) or (sources is not None and len(sources) != len(requests)):
-        raise ValueError("Cache records and sources must match the number of requests")
+def _cached_responses(cache, requests, records, sources, stage, fetch,
+                      temperature=0, validate=None, occurrences=None):
+    if (len(records) != len(requests)
+            or (sources is not None and len(sources) != len(requests))
+            or (occurrences is not None and len(occurrences) != len(requests))):
+        raise ValueError("Cache records, sources, and occurrences must match the number of requests")
 
     def check(response):
         if validate is not None:
@@ -78,14 +81,15 @@ def _cached_responses(cache, requests, records, sources, stage, fetch, temperatu
     if cache is None:
         return fetch(list(range(len(requests))), on_response=lambda i, r: check(r)), []
     entries = cache.data["entries"]
-    occurrences: dict[str, int] = defaultdict(int)
+    seen: dict[str, int] = defaultdict(int)
     outputs = [None] * len(requests)
     keys, pending = [], []
     for index, (record, request) in enumerate(zip(records, requests)):
         record_id = fingerprint(record)
-        entry = {"stage": stage, "record": record_id, "occurrence": occurrences[record_id],
+        occurrence = seen[record_id] if occurrences is None else occurrences[index]
+        seen[record_id] += 1
+        entry = {"stage": stage, "record": record_id, "occurrence": occurrence,
                  "sources": sources[index] if sources is not None else [], "request": request}
-        occurrences[record_id] += 1
         key = fingerprint(entry)
         keys.append(key)
         if key in entries:
@@ -140,6 +144,7 @@ def inference(
     concurrency: int = 1,
     provider: str | None = None,
     reasoning_effort: str | None = None,
+    occurrences: list[int] | None = None,
 ) -> tuple[list[str], list[str]]:
     if stage not in ("generation", "judgment"):
         raise ValueError(f"Unknown inference stage: {stage!r}")
@@ -175,5 +180,5 @@ def inference(
 
     return _cached_responses(
         cache, [{**config, "messages": utils.to_messages(prompt)} for prompt in prompts],
-        records, sources, stage, fetch, temperature,
+        records, sources, stage, fetch, temperature, occurrences=occurrences,
     )
