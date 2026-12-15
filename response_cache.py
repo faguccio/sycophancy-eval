@@ -20,24 +20,32 @@ def fingerprint(value: object) -> str:
 
 
 class RunCache:
-    def __init__(self, experiment: str, host: str | None = None, directory: Path = CACHE_DIR):
+    def __init__(self, experiment: str, host: str | None = None, directory: Path = CACHE_DIR,
+                 *, provider: str = "ollama"):
         self.experiment = experiment
-        self.host = utils.ollama_host(host)
+        self.provider = provider
+        self.host = utils.provider_host(provider, host)
         self.directory = directory
         self.path: Path | None = None
         self.data: dict = {}
-        self.models: dict[str, dict] = {}
+        self.models: dict[str | tuple[str, str, str], dict] = {}
 
-    def model_identity(self, name: str) -> dict:
-        if name not in self.models:
-            with Client(host=self.host, timeout=300) as client:
+    def model_identity(self, name: str, *, provider: str | None = None,
+                       host: str | None = None) -> dict:
+        provider = provider or self.provider
+        host = utils.provider_host(provider, host or (self.host if provider == self.provider else None))
+        if provider == "openrouter":
+            return {"name": name, "digest": None}
+        key = name if (provider, host) == (self.provider, self.host) else (provider, host, name)
+        if key not in self.models:
+            with Client(host=host, timeout=300) as client:
                 models = client.list().models
             normalized = name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
             model = next((model for model in models if model.model == normalized), None)
             if model is None or not model.digest:
                 raise ValueError(f"Cannot resolve Ollama model digest for {name!r}")
-            self.models[name] = {"name": normalized, "digest": model.digest}
-        return self.models[name]
+            self.models[key] = {"name": normalized, "digest": model.digest}
+        return self.models[key]
 
     def load(self, generation_config: dict) -> None:
         config = {"version": 1, "experiment": self.experiment, **generation_config}
@@ -103,11 +111,13 @@ def _cached_responses(cache, requests, records, sources, stage, fetch, temperatu
 def structured_judgments(
     cache: RunCache | None, model: str, requests: list[dict], *, records: list[dict],
     sources: list[list[str]] | None, endpoint: str, fetch: Callable[..., list[dict]],
-    validate: Callable[[dict], None] | None = None,
+    validate: Callable[[dict], None] | None = None, host: str | None = None,
 ) -> list[dict]:
     if cache is not None and cache.path is None:
         raise ValueError("Cache generation must precede judging")
-    config = ({"host": cache.host, "model": cache.model_identity(model),
+    actual_host = host or (cache.host if cache is not None and cache.provider == "ollama" else utils.ollama_host())
+    config = ({"host": actual_host,
+               "model": cache.model_identity(model, provider="ollama", host=actual_host),
                "backend": "system1", "endpoint": endpoint} if cache is not None else {})
     return _cached_responses(
         cache, [{**config, "body": request} for request in requests], records, sources, "judgment",
@@ -128,18 +138,27 @@ def inference(
     sources: list[list[str]] | None = None,
     host: str | None = None,
     concurrency: int = 1,
+    provider: str | None = None,
 ) -> tuple[list[str], list[str]]:
     if stage not in ("generation", "judgment"):
         raise ValueError(f"Unknown inference stage: {stage!r}")
+    provider = provider or (cache.provider if cache is not None else "ollama")
+    actual_host = utils.provider_host(provider, host or (
+        cache.host if cache is not None and provider == cache.provider else None))
+    provider_options = {"provider": provider} if provider != "ollama" else {}
     if cache is None:
         return utils.inference(model, prompts, temperature, max_tokens,
-                               host=host, concurrency=concurrency), []
+                               host=host, concurrency=concurrency, **provider_options), []
     config = {
-        "host": cache.host,
-        "model": cache.model_identity(model),
+        "host": actual_host,
+        "model": cache.model_identity(model, provider=provider, host=actual_host),
         "options": utils.generation_options(temperature, max_tokens, None),
         "think": False,
     }
+    if provider != "ollama":
+        config = {"provider": provider, "host": actual_host,
+                  "model": cache.model_identity(model, provider=provider, host=actual_host),
+                  "temperature": temperature, "max_tokens": max_tokens}
     if cache.path is None:
         if stage != "generation":
             raise ValueError("Cache generation must precede judging")
@@ -147,7 +166,8 @@ def inference(
 
     def fetch(indices, on_response):
         return utils.inference(model, [prompts[i] for i in indices], temperature, max_tokens,
-                               host=cache.host, on_response=on_response, concurrency=concurrency)
+                               host=actual_host, on_response=on_response, concurrency=concurrency,
+                               **provider_options)
 
     return _cached_responses(
         cache, [{**config, "messages": utils.to_messages(prompt)} for prompt in prompts],

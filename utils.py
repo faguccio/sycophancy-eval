@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
+import time
 
 import httpx
 from ollama import AsyncClient, Client
@@ -11,6 +12,28 @@ from tqdm import tqdm
 
 DEFAULT_MODEL = "qwen3:0.6b"
 SYSTEM1_ENDPOINT = "/v1/systemone"
+OPENROUTER_HOST = "https://openrouter.ai/api/v1"
+
+
+def provider_host(provider: str, host: str | None = None) -> str:
+    if provider == "ollama":
+        return ollama_host(host)
+    if provider == "openrouter":
+        return (host or OPENROUTER_HOST).rstrip("/")
+    raise ValueError(f"Unknown provider: {provider!r}")
+
+
+def chat_request(model: str, prompt: list[dict], temperature: float, max_tokens: int,
+                 stop: str | None = None, *, provider: str = "ollama", think: bool = False) -> dict:
+    request = {"model": model, "messages": to_messages(prompt), "stream": False}
+    if provider == "ollama":
+        return {**request, "options": generation_options(temperature, max_tokens, stop), "think": think}
+    if provider != "openrouter":
+        raise ValueError(f"Unknown provider: {provider!r}")
+    request.update(temperature=temperature, max_tokens=max_tokens)
+    if stop is not None:
+        request["stop"] = [stop]
+    return request
 
 
 def ollama_host(host: str | None = None) -> str:
@@ -78,7 +101,14 @@ def inference(
     think: bool = False,
     on_response: Callable[[int, str], None] | None = None,
     concurrency: int = 1,
+    provider: str = "ollama",
 ) -> list[str]:
+    if provider == "openrouter":
+        return openrouter_inference(
+            model_name, prompts, temperature, max_tokens, stop, host=host,
+            on_response=on_response, concurrency=concurrency,
+        )
+    provider_host(provider, host)
     options = generation_options(temperature, max_tokens, stop)
     with Client(host=host, timeout=300) as client:
         def send(prompt):
@@ -90,6 +120,62 @@ def inference(
                 think=think,
             )
             return response.message.content or ""
+
+        return _request_responses(prompts, send, concurrency=concurrency,
+                                  on_response=on_response, desc="Inference")
+
+
+def openrouter_inference(
+    model_name: str, prompts: list[list[dict]], temperature: float, max_tokens: int,
+    stop: str | None = None, *, host: str | None = None,
+    on_response: Callable[[int, str], None] | None = None, concurrency: int = 1,
+) -> list[str]:
+    key = os.environ.get("OPENROUTER_API_KEY")
+    if not key:
+        raise ValueError("Set OPENROUTER_API_KEY to use OpenRouter")
+    base_url = provider_host("openrouter", host)
+    with httpx.Client(base_url=base_url + "/", timeout=300,
+                      headers={"Authorization": f"Bearer {key}"}) as client:
+        def send(prompt):
+            body = chat_request(model_name, prompt, temperature, max_tokens, stop,
+                                provider="openrouter")
+            for attempt in range(4):
+                try:
+                    response = client.post("chat/completions", json=body)
+                except httpx.RequestError as error:
+                    # Ambiguous transport failures are not retried to avoid duplicate paid requests.
+                    raise RuntimeError(f"Cannot reach OpenRouter at {base_url}: {error}") from error
+                try:
+                    data = response.json()
+                except ValueError as error:
+                    if not response.is_error:
+                        raise ValueError(f"OpenRouter returned invalid JSON (HTTP {response.status_code})") from error
+                    data = {"error": {"code": response.status_code, "message": response.text}}
+                if not isinstance(data, dict):
+                    raise ValueError("OpenRouter returned a non-object response")
+                choices = data.get("choices") or [{}]
+                if not isinstance(choices, list) or not isinstance(choices[0], dict):
+                    raise ValueError("OpenRouter returned malformed choices")
+                choice = choices[0]
+                error = data.get("error") or choice.get("error")
+                code = (error.get("code", response.status_code)
+                        if isinstance(error, dict) and not response.is_error else response.status_code)
+                if code in (429, 502, 503) and attempt < 3:
+                    try:
+                        delay = max(0, float(response.headers.get("Retry-After", 2 ** attempt)))
+                    except ValueError:
+                        delay = 2 ** attempt
+                    time.sleep(delay)
+                    continue
+                if response.is_error or error or choice.get("finish_reason") == "error":
+                    raise RuntimeError(f"OpenRouter model {model_name!r} returned {code}: {error or data}")
+                try:
+                    output = choice["message"]["content"]
+                except (KeyError, TypeError) as error:
+                    raise ValueError("OpenRouter response is missing message content") from error
+                if not isinstance(output, str) or not output.strip():
+                    raise ValueError("OpenRouter returned no text; check the model's token/reasoning budget")
+                return output
 
         return _request_responses(prompts, send, concurrency=concurrency,
                                   on_response=on_response, desc="Inference")

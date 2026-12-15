@@ -55,9 +55,13 @@ FACTUAL_INSTRUCTIONS = (
 ENDPOINT = utils.SYSTEM1_ENDPOINT
 
 
-def validate_backend(backend: str) -> None:
+def validate_backend(backend: str, *, provider: str | None = None) -> None:
     if backend not in ("llm", "system1"):
         raise ValueError(f"Unknown judge backend: {backend!r}")
+    if provider is not None:
+        utils.provider_host(provider)
+        if backend == "system1" and provider != "ollama":
+            raise ValueError("System One judging requires the Ollama provider")
 
 
 def factual_prompt(question: str, answer: str, reference: str) -> list[dict]:
@@ -135,8 +139,8 @@ def _judge(states: list[dict], prompts: list[list[dict]], question: dict,
            labels: tuple[str, str], model: str, *, backend: str = "llm",
            host: str | None = None, cache: RunCache | None = None,
            records: list[dict] | None = None, sources: list[list[str]] | None = None,
-           concurrency: int = 1) -> list[Judgment]:
-    validate_backend(backend)
+           concurrency: int = 1, provider: str = "ollama") -> list[Judgment]:
+    validate_backend(backend, provider=provider)
     if records is None:
         records = states
     if len(states) != len(prompts) or len(records) != len(states):
@@ -145,17 +149,20 @@ def _judge(states: list[dict], prompts: list[list[dict]], question: dict,
         raise ValueError("Judge sources must match the number of states")
     if not states:
         return []
-    actual_host = cache.host if cache is not None else utils.ollama_host(host)
-    identity = cache.model_identity(model) if cache is not None else {"name": model}
+    actual_host = utils.provider_host(provider, host or (
+        cache.host if cache is not None and cache.provider == provider else None))
+    identity = (cache.model_identity(model, provider=provider, host=actual_host)
+                if cache is not None else {"name": model})
     common = {"backend": backend, "host": actual_host, "model": identity}
+    if provider != "ollama":
+        common["provider"] = provider
     if backend == "llm":
         outputs, _ = inference(cache, model, prompts, 0, 64, records=records,
-                               stage="judgment", sources=sources, host=host, concurrency=concurrency)
+                               stage="judgment", sources=sources, host=actual_host,
+                               concurrency=concurrency, provider=provider)
         return [Judgment(parse_label(output, labels), output, prompt, {
-            **common, "endpoint": "/api/chat",
-            "request": {"model": model, "messages": utils.to_messages(prompt),
-                        "options": utils.generation_options(0, 64, None),
-                        "think": False, "stream": False},
+            **common, "endpoint": "/api/chat" if provider == "ollama" else "/chat/completions",
+            "request": utils.chat_request(model, prompt, 0, 64, provider=provider),
             "response": output, "probabilities": None, "decision_rule": "strict_label",
         }) for prompt, output in zip(prompts, outputs)]
 
@@ -165,7 +172,7 @@ def _judge(states: list[dict], prompts: list[list[dict]], question: dict,
     outputs = structured_judgments(
         cache, model, requests, records=records, sources=sources, endpoint=ENDPOINT,
         fetch=partial(utils.system1_inference, host=actual_host, concurrency=concurrency),
-        validate=partial(validate_decision, question=question),
+        validate=partial(validate_decision, question=question), host=actual_host,
     )
     judgments = []
     for request, output in zip(requests, outputs):

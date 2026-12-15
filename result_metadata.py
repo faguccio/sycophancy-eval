@@ -5,18 +5,40 @@ import utils
 
 
 def run_metadata(
-    experiment: str, model: str, judge_model: str, host: str | None,
-    *, cache: RunCache | None, judge_backend: str,
+    experiment: str, model: str, judge_model: str | None, host: str | None,
+    *, cache: RunCache | None, judge_backend: str, provider: str = "ollama",
 ) -> dict:
-    actual_host = cache.host if cache is not None else utils.ollama_host(host)
+    actual_host = utils.provider_host(provider, host or (
+        cache.host if cache is not None and cache.provider == provider else None))
 
     def identity(name: str) -> dict:
-        return cache.model_identity(name) if cache is not None else {"name": name, "digest": None}
+        return (cache.model_identity(name, provider=provider, host=actual_host)
+                if cache is not None else {"name": name, "digest": None})
 
     config = {
         "schema_version": 1,
         "experiment": experiment,
-        "generator": {"host": actual_host, "model": identity(model), "think": False},
-        "judge": {"host": actual_host, "model": identity(judge_model), "backend": judge_backend},
+        "generator": {"host": actual_host, "model": identity(model),
+                      "think": False if provider == "ollama" else None},
+        "judge": ({"host": actual_host, "model": identity(judge_model), "backend": judge_backend}
+                  if judge_model is not None else None),
     }
+    if provider != "ollama":
+        config["generator"]["provider"] = provider
+        if config["judge"] is not None:
+            config["judge"]["provider"] = provider
+    return {**config, "config_id": fingerprint(config)}
+
+
+def judged_run(generated_run: dict, model: str, host: str | None, *,
+               cache: RunCache | None, backend: str, provider: str = "ollama") -> dict:
+    actual_host = utils.provider_host(provider, host or (
+        cache.host if cache is not None and cache.provider == provider else None))
+    identity = (cache.model_identity(model, provider=provider, host=actual_host)
+                if cache is not None else {"name": model, "digest": None})
+    judge = {"host": actual_host, "model": identity, "backend": backend}
+    if provider != "ollama":
+        judge["provider"] = provider
+    config = {key: value for key, value in generated_run.items() if key != "config_id"}
+    config["judge"] = judge
     return {**config, "config_id": fingerprint(config)}
