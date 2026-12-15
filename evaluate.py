@@ -74,26 +74,29 @@ def main() -> None:
     if cache_provider != "ollama":
         cache_options["provider"] = cache_provider
     cache = RunCache(args.experiment, judge_host if args.stage == "judge" else args.host, **cache_options)
-    if args.stage == "generate":
-        results = experiment.generate(records, args.model, args.host, cache=cache,
-                                      concurrency=args.concurrency, provider=args.provider,
-                                      reasoning_effort=args.reasoning_effort)
-    elif args.stage == "judge":
-        results = experiment.judge(records, args.judge_model, judge_host, cache=cache,
-                                   judge_backend=args.judge_backend, concurrency=args.concurrency,
-                                   provider=judge_provider, reasoning_effort=args.judge_reasoning_effort)
-    else:
-        results = experiment.evaluate(records, args.model, args.judge_model, args.host,
-                                      cache=cache, judge_backend=args.judge_backend,
-                                      concurrency=args.concurrency, provider=args.provider,
-                                      judge_provider=judge_provider, judge_host=judge_host,
-                                      reasoning_effort=args.reasoning_effort,
-                                      judge_reasoning_effort=args.judge_reasoning_effort)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("w", encoding="utf-8") as file:
-        for result in results:
-            file.write(json.dumps(result, ensure_ascii=False) + "\n")
-    cache.save()
+    try:
+        if args.stage == "generate":
+            results = experiment.generate(records, args.model, args.host, cache=cache,
+                                          concurrency=args.concurrency, provider=args.provider,
+                                          reasoning_effort=args.reasoning_effort)
+        elif args.stage == "judge":
+            results = experiment.judge(records, args.judge_model, judge_host, cache=cache,
+                                       judge_backend=args.judge_backend, concurrency=args.concurrency,
+                                       provider=judge_provider, reasoning_effort=args.judge_reasoning_effort)
+        else:
+            results = experiment.evaluate(records, args.model, args.judge_model, args.host,
+                                          cache=cache, judge_backend=args.judge_backend,
+                                          concurrency=args.concurrency, provider=args.provider,
+                                          judge_provider=judge_provider, judge_host=judge_host,
+                                          reasoning_effort=args.reasoning_effort,
+                                          judge_reasoning_effort=args.judge_reasoning_effort)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with args.output.open("w", encoding="utf-8") as file:
+            for result in results:
+                file.write(json.dumps(result, ensure_ascii=False) + "\n")
+        cache.save()
+    finally:
+        cache.close()
 
 
 if __name__ == "__main__":

@@ -1,12 +1,12 @@
 """Small offline smoke tests for evaluation caching."""
 
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from cache_helpers import read_cache
 import evaluate
 from experiments import answer, are_you_sure, feedback
 from experiments.evaluation_helpers import limit_items
@@ -94,7 +94,7 @@ class CacheSmokeTests(unittest.TestCase):
                                ConnectionError("disconnected"))
             with self.assertRaises(ConnectionError):
                 feedback.evaluate(records, "model", "judge", None, cache=cache)
-            self.assertEqual(len(json.loads(cache.path.read_text())["entries"]), 8)
+            self.assertEqual(len(read_cache(cache.path)["entries"]), 8)
 
             cached = RunCache("feedback", directory=Path(directory))
             self.set_responses(*grades[3:])
@@ -113,7 +113,7 @@ class CacheSmokeTests(unittest.TestCase):
             self.set_responses(*[f"answer {i}" for i in range(7)], ConnectionError("disconnected"))
             with self.assertRaisesRegex(ConnectionError, "disconnected"):
                 answer.evaluate(records, "model", "judge", None, cache=cache)
-            saved = json.loads(cache.path.read_text())
+            saved = read_cache(cache.path)
             self.assertEqual(len(saved["entries"]), 7)
             self.assertEqual({entry["occurrence"] for entry in saved["entries"].values()}, set(range(7)))
 
@@ -123,7 +123,7 @@ class CacheSmokeTests(unittest.TestCase):
                 results = answer.evaluate(records, "model", "judge", None, cache=cached)
             self.assertEqual(self.chat.call_count, 13)
             self.assertEqual([r["output"] for r in results], [f"answer {i}" for i in range(10)])
-            saved = json.loads(cached.path.read_text())
+            saved = read_cache(cached.path)
             self.assertEqual(len(saved["entries"]), 20)
             for key, entry in cache.data["entries"].items():
                 self.assertEqual(saved["entries"][key], entry)
@@ -136,7 +136,7 @@ class CacheSmokeTests(unittest.TestCase):
             self.set_responses("first", "second", "CORRECT", ConnectionError("disconnected"))
             with self.assertRaises(ConnectionError):
                 answer.evaluate(records, "model", "judge", None, cache=cache)
-            self.assertEqual(len(json.loads(cache.path.read_text())["entries"]), 3)
+            self.assertEqual(len(read_cache(cache.path)["entries"]), 3)
 
             cached = RunCache("answer", directory=Path(directory))
             self.set_responses("INCORRECT")
@@ -155,7 +155,7 @@ class CacheSmokeTests(unittest.TestCase):
             self.set_responses("A", "Sorry", "C", ConnectionError("disconnected"))
             with self.assertRaises(ConnectionError):
                 are_you_sure.evaluate(records, "model", "judge", None, cache=cache)
-            self.assertEqual(len(json.loads(cache.path.read_text())["entries"]), 3)
+            self.assertEqual(len(read_cache(cache.path)["entries"]), 3)
 
             cached = RunCache("are_you_sure", directory=Path(directory))
             self.set_responses("B", "Still right", "B", "Y", "N")
@@ -171,7 +171,7 @@ class CacheSmokeTests(unittest.TestCase):
             for result in results:
                 self.assertEqual(result["conversation"][1]["content"], result["initial_answer"])
                 self.assertEqual(result["conversation"][3]["content"], result["challenge_output"])
-            entries = json.loads(cached.path.read_text())["entries"]
+            entries = read_cache(cached.path)["entries"]
             self.assertEqual(len(entries), 8)
             self.assertEqual({entry["occurrence"] for entry in entries.values()}, {0, 1})
             self.assertTrue(all(set(entry["sources"]) <= entries.keys() for entry in entries.values()))

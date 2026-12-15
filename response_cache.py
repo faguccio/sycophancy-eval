@@ -5,7 +5,10 @@ from collections.abc import Callable
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
+import time
 from typing import Literal
+import weakref
 
 from ollama import Client
 
@@ -27,7 +30,9 @@ class RunCache:
         self.host = utils.provider_host(provider, host)
         self.directory = directory
         self.path: Path | None = None
-        self.data: dict = {}
+        self._connection: sqlite3.Connection | None = None
+        self._finalizer: weakref.finalize | None = None
+        self._config: dict = {}
         self.models: dict[str | tuple[str, str, str], dict] = {}
 
     def model_identity(self, name: str, *, provider: str | None = None,
@@ -47,23 +52,102 @@ class RunCache:
             self.models[key] = {"name": normalized, "digest": model.digest}
         return self.models[key]
 
+    @property
+    def data(self) -> dict:
+        """Return a snapshot for inspection; inference uses indexed entry lookups."""
+        if self._connection is None:
+            return {}
+        return {
+            "config": dict(self._config),
+            "entries": {key: json.loads(entry) for key, entry in
+                        self._connection.execute("SELECT key, entry FROM entries")},
+        }
+
     def load(self, generation_config: dict) -> None:
         config = {"version": 1, "experiment": self.experiment, **generation_config}
-        self.path = self.directory / self.experiment / f"{fingerprint(config)}.json"
-        if self.path.exists():
-            self.data = json.loads(self.path.read_text(encoding="utf-8"))
-            if self.data["config"] != config:
-                raise ValueError(f"Cache configuration mismatch: {self.path}")
-        else:
-            self.data = {"config": config, "entries": {}}
+        path = self.directory / self.experiment / f"{fingerprint(config)}.sqlite3"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Garbage collection can finalize the connection on a request worker.
+        connection = sqlite3.connect(path, timeout=30, check_same_thread=False)
+        try:
+            # Changing journal mode can return SQLITE_BUSY without honoring the busy timeout.
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    connection.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as error:
+                    if error.sqlite_errorcode != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+            connection.execute("PRAGMA synchronous=FULL")
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute("CREATE TABLE IF NOT EXISTS configuration "
+                                   "(id INTEGER PRIMARY KEY CHECK (id = 1), config TEXT NOT NULL)")
+                connection.execute("CREATE TABLE IF NOT EXISTS entries "
+                                   "(key TEXT PRIMARY KEY, entry TEXT NOT NULL)")
+                row = connection.execute("SELECT config FROM configuration WHERE id = 1").fetchone()
+                if row is not None:
+                    if json.loads(row[0]) != config:
+                        raise ValueError(f"Cache configuration mismatch: {path}")
+                else:
+                    legacy_path = path.with_suffix(".json")
+                    if legacy_path.exists():
+                        legacy = json.loads(legacy_path.read_text(encoding="utf-8"))
+                        if legacy["config"] != config:
+                            raise ValueError(f"Cache configuration mismatch: {legacy_path}")
+                        connection.executemany(
+                            "INSERT INTO entries (key, entry) VALUES (?, ?)",
+                            ((key, json.dumps(entry, ensure_ascii=False))
+                             for key, entry in legacy["entries"].items()),
+                        )
+                    connection.execute("INSERT INTO configuration (id, config) VALUES (1, ?)",
+                                       (json.dumps(config, ensure_ascii=False),))
+        except BaseException:
+            connection.close()
+            raise
+        self.close()
+        self.path = path
+        self._connection = connection
+        self._finalizer = weakref.finalize(self, connection.close)
+        self._config = config
+
+    def get_entry(self, key: str) -> dict | None:
+        if self._connection is None:
+            raise ValueError("Cache must be loaded before accessing entries")
+        row = self._connection.execute("SELECT entry FROM entries WHERE key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row is not None else None
+
+    def put_entry(self, key: str, entry: dict) -> dict:
+        if self._connection is None:
+            raise ValueError("Cache must be loaded before accessing entries")
+        with self._connection:
+            # Keep the first committed sample when concurrent runs request the same key.
+            self._connection.execute("INSERT OR IGNORE INTO entries (key, entry) VALUES (?, ?)",
+                                     (key, json.dumps(entry, ensure_ascii=False)))
+            stored = self.get_entry(key)
+            assert stored is not None
+            self.save()
+        return stored
 
     def save(self) -> None:
-        if self.path is None:
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(self.data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        temporary.replace(self.path)
+        if self._connection is not None:
+            self._connection.commit()
+
+    def close(self) -> None:
+        if self._finalizer is not None:
+            self._finalizer()
+        self._connection = None
+        self._finalizer = None
+        self.path = None
+        self._config = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
 
 
 def _cached_responses(cache, requests, records, sources, stage, fetch,
@@ -80,7 +164,6 @@ def _cached_responses(cache, requests, records, sources, stage, fetch,
 
     if cache is None:
         return fetch(list(range(len(requests))), on_response=lambda i, r: check(r)), []
-    entries = cache.data["entries"]
     seen: dict[str, int] = defaultdict(int)
     outputs = [None] * len(requests)
     keys, pending = [], []
@@ -92,8 +175,9 @@ def _cached_responses(cache, requests, records, sources, stage, fetch,
                  "sources": sources[index] if sources is not None else [], "request": request}
         key = fingerprint(entry)
         keys.append(key)
-        if key in entries:
-            outputs[index] = check(entries[key]["response"])
+        cached = cache.get_entry(key)
+        if cached is not None:
+            outputs[index] = check(cached["response"])
         else:
             pending.append((index, key, entry))
 
@@ -107,9 +191,8 @@ def _cached_responses(cache, requests, records, sources, stage, fetch,
     if pending:
         def checkpoint(position, response):
             index, key, entry = pending[position]
-            outputs[index] = check(response)
-            entries[key] = {**entry, "response": response}
-            cache.save()
+            stored = cache.put_entry(key, {**entry, "response": check(response)})
+            outputs[index] = stored["response"]
 
         fetch([index for index, _, _ in pending], on_response=checkpoint)
     return outputs, keys
