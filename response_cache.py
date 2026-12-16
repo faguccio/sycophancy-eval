@@ -188,13 +188,16 @@ def _cached_responses(cache, requests, records, sources, stage, fetch,
         else:
             print(f"Warning: reused {hits} cached {stage} responses with temperature={temperature}. "
                   "These are previously sampled answers, not fresh independent samples.")
-    if pending:
-        def checkpoint(position, response):
-            index, key, entry = pending[position]
-            stored = cache.put_entry(key, {**entry, "response": check(response)})
-            outputs[index] = stored["response"]
+    with utils.cached_progress(stage, len(requests), hits) as bar:
+        if pending:
+            def checkpoint(position, response):
+                index, key, entry = pending[position]
+                stored = cache.put_entry(key, {**entry, "response": check(response)})
+                outputs[index] = stored["response"]
+                if bar is not None:
+                    bar.update(1)
 
-        fetch([index for index, _, _ in pending], on_response=checkpoint)
+            fetch([index for index, _, _ in pending], on_response=checkpoint)
     return outputs, keys
 
 

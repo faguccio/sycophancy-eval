@@ -1,6 +1,8 @@
 import asyncio
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,33 @@ SYSTEM1_ENDPOINT = "/v1/systemone"
 OPENROUTER_HOST = "https://openrouter.ai/api/v1"
 OPENROUTER_DECISIONS_ENDPOINT = "/decisions"
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_REQUEST_PROGRESS = ContextVar("request_progress", default=None)
+_HIDE_REQUEST_PROGRESS = ContextVar("hide_request_progress", default=False)
+
+
+@contextmanager
+def progress_stage(description: str, *, nested: bool = False):
+    parent = _REQUEST_PROGRESS.get()
+    description = f"{parent}: {description}" if parent else (None if nested else description)
+    token = _REQUEST_PROGRESS.set(description)
+    try:
+        yield
+    finally:
+        _REQUEST_PROGRESS.reset(token)
+
+
+@contextmanager
+def cached_progress(stage: str, total: int, hits: int):
+    description = _REQUEST_PROGRESS.get()
+    if stage != "judgment" or description is None:
+        yield None
+        return
+    with tqdm(total=total, initial=hits, desc=description, position=1, unit="judgment", leave=False) as bar:
+        token = _HIDE_REQUEST_PROGRESS.set(True)
+        try:
+            yield bar
+        finally:
+            _HIDE_REQUEST_PROGRESS.reset(token)
 
 
 def reasoning_options(provider: str, effort: str | None) -> dict:
@@ -82,6 +111,7 @@ def _request_responses(requests, send, *, concurrency, on_response, desc, progre
     if concurrency < 1:
         raise ValueError("concurrency must be at least 1")
     responses = [None] * len(requests)
+    progress = progress and not _HIDE_REQUEST_PROGRESS.get()
 
     def record(index, output):
         responses[index] = output
