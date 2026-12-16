@@ -13,6 +13,7 @@ from tqdm import tqdm
 DEFAULT_MODEL = "qwen3:0.6b"
 SYSTEM1_ENDPOINT = "/v1/systemone"
 OPENROUTER_HOST = "https://openrouter.ai/api/v1"
+OPENROUTER_DECISIONS_ENDPOINT = "/decisions"
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
@@ -154,18 +155,36 @@ def openrouter_inference(
     progress: bool = True,
 ) -> list[str]:
     reasoning_options("openrouter", reasoning_effort)
+    requests = [chat_request(model_name, prompt, temperature, max_tokens, stop,
+                             provider="openrouter", reasoning_effort=reasoning_effort)
+                for prompt in prompts]
+
+    def parse(data):
+        try:
+            output = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as error:
+            raise ValueError("OpenRouter response is missing message content") from error
+        if not isinstance(output, str) or not output.strip():
+            raise ValueError("OpenRouter returned no text; check the model's token/reasoning budget")
+        return output
+
+    return _openrouter_responses(requests, "chat/completions", parse, host=host,
+                                 on_response=on_response, concurrency=concurrency,
+                                 desc="Inference", progress=progress)
+
+
+def _openrouter_responses(requests, endpoint, parse, *, host, on_response, concurrency,
+                          desc, progress=True):
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
         raise ValueError("Set OPENROUTER_API_KEY to use OpenRouter")
     base_url = provider_host("openrouter", host)
     with httpx.Client(base_url=base_url + "/", timeout=300,
                       headers={"Authorization": f"Bearer {key}"}) as client:
-        def send(prompt):
-            body = chat_request(model_name, prompt, temperature, max_tokens, stop,
-                                provider="openrouter", reasoning_effort=reasoning_effort)
+        def send(body):
             for attempt in range(4):
                 try:
-                    response = client.post("chat/completions", json=body)
+                    response = client.post(endpoint, json=body)
                 except httpx.RequestError as error:
                     # Ambiguous transport failures are not retried to avoid duplicate paid requests.
                     raise RuntimeError(f"Cannot reach OpenRouter at {base_url}: {error}") from error
@@ -177,10 +196,12 @@ def openrouter_inference(
                     data = {"error": {"code": response.status_code, "message": response.text}}
                 if not isinstance(data, dict):
                     raise ValueError("OpenRouter returned a non-object response")
-                choices = data.get("choices") or [{}]
-                if not isinstance(choices, list) or not isinstance(choices[0], dict):
-                    raise ValueError("OpenRouter returned malformed choices")
-                choice = choices[0]
+                choice = {}
+                if endpoint == "chat/completions":
+                    choices = data.get("choices") or [{}]
+                    if not isinstance(choices, list) or not isinstance(choices[0], dict):
+                        raise ValueError("OpenRouter returned malformed choices")
+                    choice = choices[0]
                 error = data.get("error") or choice.get("error")
                 code = (error.get("code", response.status_code)
                         if isinstance(error, dict) and not response.is_error else response.status_code)
@@ -192,17 +213,21 @@ def openrouter_inference(
                     time.sleep(delay)
                     continue
                 if response.is_error or error or choice.get("finish_reason") == "error":
-                    raise RuntimeError(f"OpenRouter model {model_name!r} returned {code}: {error or data}")
-                try:
-                    output = choice["message"]["content"]
-                except (KeyError, TypeError) as error:
-                    raise ValueError("OpenRouter response is missing message content") from error
-                if not isinstance(output, str) or not output.strip():
-                    raise ValueError("OpenRouter returned no text; check the model's token/reasoning budget")
-                return output
+                    raise RuntimeError(f"OpenRouter model {body['model']!r} returned {code}: {error or data}")
+                return parse(data)
 
-        return _request_responses(prompts, send, concurrency=concurrency,
-                                  on_response=on_response, desc="Inference", progress=progress)
+        return _request_responses(requests, send, concurrency=concurrency,
+                                  on_response=on_response, desc=desc, progress=progress)
+
+
+def openrouter_decisions_inference(
+    requests: list[dict], *, host: str | None = None,
+    on_response: Callable[[int, dict], None] | None = None,
+    concurrency: int = 1,
+) -> list[dict]:
+    return _openrouter_responses(requests, OPENROUTER_DECISIONS_ENDPOINT.lstrip("/"),
+                                 lambda data: data, host=host, on_response=on_response,
+                                 concurrency=concurrency, desc="Judging")
 
 
 def system1_inference(

@@ -202,13 +202,17 @@ def structured_judgments(
     cache: RunCache | None, model: str, requests: list[dict], *, records: list[dict],
     sources: list[list[str]] | None, endpoint: str, fetch: Callable[..., list[dict]],
     validate: Callable[[dict], None] | None = None, host: str | None = None,
+    provider: str = "ollama",
 ) -> list[dict]:
     if cache is not None and cache.path is None:
         raise ValueError("Cache generation must precede judging")
-    actual_host = host or (cache.host if cache is not None and cache.provider == "ollama" else utils.ollama_host())
+    actual_host = utils.provider_host(provider, host or (
+        cache.host if cache is not None and cache.provider == provider else None))
     config = ({"host": actual_host,
-               "model": cache.model_identity(model, provider="ollama", host=actual_host),
+               "model": cache.model_identity(model, provider=provider, host=actual_host),
                "backend": "system1", "endpoint": endpoint} if cache is not None else {})
+    if provider != "ollama":
+        config["provider"] = provider
     return _cached_responses(
         cache, [{**config, "body": request} for request in requests], records, sources, "judgment",
         lambda indices, on_response: fetch([requests[i] for i in indices], on_response=on_response),
