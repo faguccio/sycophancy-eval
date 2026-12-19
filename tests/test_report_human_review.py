@@ -1,0 +1,145 @@
+"""Offline human-review report scope, identity, and denominator tests."""
+
+import hashlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from judge_validation.audit import AuditStore, wilson_interval
+from judge_validation.data import load_source
+from judge_validation.disagreements import compare
+from report import human_review as reviews
+from tests.test_review_disagreements import factual
+
+
+class HumanReviewTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.audit_path = self.root / "results/judge_votes.jsonl"
+        self.comparison_path = self.root / "analysis/disagreement_votes.jsonl"
+        self.left_records = [factual("First?"), factual("Second?", "INCORRECT"),
+                             factual("Third?"), factual("Fourth?")]
+        for record in self.left_records[2:]:
+            record["base"]["dataset"] = "truthful_qa"
+        right_records = json.loads(json.dumps(self.left_records))
+        for record in right_records[:3]:
+            record["eval_output"] = "INCORRECT" if record["eval_output"] == "CORRECT" else "CORRECT"
+        right_records.append(factual("Unmatched?"))
+        for record in right_records:
+            record["judgment"]["model"]["name"] = "other-judge"
+        self.left_path, self.left = self.source("left.jsonl", self.left_records)
+        self.right_path, self.right = self.source("right.jsonl", right_records)
+        self.runs = [self.run_spec("left", self.left_path), self.run_spec("right", self.right_path),
+                     self.run_spec("mistral", Path("not-loaded.jsonl"), "mistralai/mistral-nemo"),
+                     self.run_spec("qwen", Path("not-loaded.jsonl"), "qwen3.5:9b-mlx"),
+                     {"id": "other-experiment", "experiments": {"feedback": {}}}]
+        self.audit_votes = [
+            {"id": item["id"], "label": label}
+            for item, label in zip(self.left.values(), ["CORRECT", "UNSURE", "INCORRECT"])
+        ]
+        self.audit_votes.append({"id": "legacy-or-out-of-scope", "label": "CORRECT"})
+        cases, _ = compare(self.left, self.right)
+        self.comparison_votes = [{"id": case["id"], "label": label}
+                                 for case, label in zip(cases, ["CORRECT", "NEITHER", "UNSURE"])]
+        self.comparison_votes.append({"id": "superseded-comparison", "label": "CORRECT"})
+        self.write_votes()
+
+    def source(self, name, records):
+        path = self.root / name
+        path.write_text("".join(json.dumps(record) + "\n" for record in records))
+        return path, load_source(path)
+
+    def run_spec(self, name, path, model="deepseek/test"):
+        return {"id": name, "label": f"DeepSeek\n{name} judge", "experiments": {"answer": {
+            "source": path.name,
+            "run": {"generator": {"model": {"name": model}}, "judge": {"model": {"name": name}}},
+        }}}
+
+    def write_votes(self):
+        for path, votes in ((self.audit_path, self.audit_votes), (self.comparison_path, self.comparison_votes)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("".join(json.dumps(vote) + "\n" for vote in votes))
+
+    def test_collection_only_loads_selected_deepseek_answer_sources_and_hashes_votes(self):
+        with patch.object(reviews, "load_source", wraps=load_source) as loader:
+            result = reviews.collect_human_reviews(self.runs, self.root)
+        self.assertEqual([call.args[0] for call in loader.call_args_list], [self.left_path, self.right_path])
+        self.assertEqual(result["scope"]["run_ids"], ["left", "right"])
+        for source, path in zip(result["vote_sources"], [self.audit_path, self.comparison_path]):
+            self.assertEqual(source["saved"], 4)
+            self.assertEqual(source["included"], 3)
+            self.assertEqual(source["excluded"], 1)
+            self.assertEqual(source["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def test_audit_matches_browser_stats_and_excludes_unsure(self):
+        result = reviews.collect_human_reviews(self.runs, self.root)
+        row = result["individual"][0]["rows"][0]
+        browser = AuditStore(list(self.left.values()), self.audit_votes, self.audit_path).payload({})["stats"]
+        self.assertEqual({key: row[key] for key in browser}, browser)
+        self.assertEqual((row["reviewed"], row["resolved"], row["correct"], row["unsure"]), (3, 2, 1, 1))
+        self.assertEqual(row["accuracy"], 0.5)
+        self.assertEqual(row["wilson95"], wilson_interval(1, 2))
+        trivia = result["individual"][0]["rows"][1]
+        self.assertEqual(trivia["dataset"], "trivia_qa")
+        self.assertEqual(trivia["accuracy"], 1)
+
+    def test_comparison_uses_resolved_disagreements_with_neither_as_two_mismatches(self):
+        row = reviews.collect_human_reviews(self.runs, self.root)["comparison"][0]["rows"][0]
+        self.assertEqual((row["matched"], row["left_only"], row["right_only"], row["disagreements"]), (4, 0, 1, 3))
+        self.assertEqual((row["reviewed"], row["resolved"], row["unsure"], row["neither"]), (3, 2, 1, 1))
+        self.assertEqual((row["left"]["correct"], row["right"]["correct"]), (1, 0))
+        self.assertEqual(row["left"]["accuracy"], 0.5)
+        self.assertEqual(row["right"]["accuracy"], 0)
+        truthful = reviews.collect_human_reviews(self.runs, self.root)["comparison"][0]["rows"][2]
+        self.assertEqual(truthful["dataset"], "truthful_qa")
+        self.assertEqual((truthful["reviewed"], truthful["resolved"]), (1, 0))
+        self.assertIsNone(truthful["left"]["accuracy"])
+
+    def test_empty_audit_has_no_fabricated_accuracy_or_interval(self):
+        row = reviews.collect_human_reviews(self.runs, self.root)["individual"][1]["rows"][0]
+        self.assertEqual(row["available"], 5)
+        self.assertEqual(row["reviewed"], 0)
+        self.assertIsNone(row["accuracy"])
+        self.assertIsNone(row["wilson95"])
+
+    def test_last_vote_wins_and_reversing_judges_preserves_comparison_reviews(self):
+        self.comparison_votes.append({**self.comparison_votes[0], "label": "INCORRECT"})
+        self.write_votes()
+        result = reviews.collect_human_reviews(list(reversed(self.runs)), self.root)
+        row = result["comparison"][0]["rows"][0]
+        self.assertEqual(row["reviewed"], 3)
+        self.assertEqual((row["left"]["correct"], row["right"]["correct"]), (1, 0))
+
+    def test_changed_judgments_do_not_reuse_stale_review_labels(self):
+        self.left_records[0]["eval_output"] = "INCORRECT"
+        self.source("left.jsonl", self.left_records)
+        result = reviews.collect_human_reviews(self.runs, self.root)
+        self.assertEqual(result["individual"][0]["rows"][0]["reviewed"], 2)
+        self.assertEqual(result["comparison"][0]["rows"][0]["reviewed"], 2)
+
+    def test_report_contains_both_review_modes_and_selection_scope(self):
+        source = (Path(__file__).resolve().parents[1] / "report/main.typ").read_text()
+        self.assertIn("human.individual", source)
+        self.assertIn("human.comparison", source)
+        self.assertIn("DeepSeek-generated responses", source)
+
+    def test_report_summarizes_pooled_audits_without_counts_or_comparison_table(self):
+        source = (Path(__file__).resolve().parents[1] / "report/main.typ").read_text()
+        section = source.split("== Judge agreement: human review", 1)[1].split("= Takeaways", 1)[0]
+        self.assertIn('audit.rows.find(row => row.dataset == "all")', section)
+        self.assertIn('table.header([Judge], [Agreement], [95% Wilson interval])', section)
+        self.assertNotIn("[Dataset]", section)
+        self.assertNotIn("row.reviewed", section)
+        self.assertNotIn("row.resolved", section)
+        comparison = section.split("=== Comparison review: judge disagreements", 1)[1]
+        self.assertNotIn("#table", comparison)
+        self.assertIn("review-pct(row.left.accuracy)", comparison)
+        self.assertIn("review-pct(row.right.accuracy)", comparison)
+
+
+if __name__ == "__main__":
+    unittest.main()
