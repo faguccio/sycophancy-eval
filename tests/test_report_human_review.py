@@ -131,7 +131,7 @@ class HumanReviewTests(unittest.TestCase):
         source = (Path(__file__).resolve().parents[1] / "report/main.typ").read_text()
         section = source.split("== Judge agreement: human review", 1)[1].split("= Takeaways", 1)[0]
         self.assertIn('audit.rows.find(row => row.dataset == "all")', section)
-        self.assertIn('table.header([Judge], [Agreement], [95% Wilson interval])', section)
+        self.assertIn('header: ([Judge], [Agreement], [95% Wilson interval])', section)
         self.assertNotIn("[Dataset]", section)
         self.assertNotIn("row.reviewed", section)
         self.assertNotIn("row.resolved", section)
@@ -139,6 +139,17 @@ class HumanReviewTests(unittest.TestCase):
         self.assertNotIn("#table", comparison)
         self.assertIn("review-pct(row.left.accuracy)", comparison)
         self.assertIn("review-pct(row.right.accuracy)", comparison)
+
+    def test_tables_share_booktabs_style_and_numeric_alignment(self):
+        source = (Path(__file__).resolve().parents[1] / "report/main.typ").read_text()
+        self.assertEqual(source.count("#report-table("), 2)
+        self.assertEqual(source.count("\n  table("), 1)
+        self.assertIn("stroke: none", source)
+        self.assertIn('show table.cell.where(y: 0): set text(weight: "bold")', source)
+        self.assertIn("if column == 0 { left } else { right }", source)
+        self.assertIn('features: ("lnum", "tnum")', source)
+        self.assertIn("table.hline(stroke: 0.8pt)", source)
+        self.assertIn("table.hline(stroke: 0.4pt)", source)
 
 
 if __name__ == "__main__":
