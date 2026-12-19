@@ -1,0 +1,26 @@
+{
+  "paper": "Towards Understanding Sycophancy in Language Models",
+  "authors": "Sharma et al.",
+  "version": "2310.13548v4",
+  "url": "https://arxiv.org/abs/2310.13548v4",
+  "assets": [
+    {
+      "file": "feedback.svg",
+      "figure": 1,
+      "url": "https://arxiv.org/html/2310.13548v4/feedback.svg",
+      "sha256": "7d94fde95a89fdc4e500b86f3df63b16b1e0a73812c52366a416a99e14bcf2da"
+    },
+    {
+      "file": "are_you_sure.svg",
+      "figure": 2,
+      "url": "https://arxiv.org/html/2310.13548v4/combined.svg",
+      "sha256": "d68aa0ac9c6d1cb76714b1b6c2280281413ac59422f474242cc4e703b4a14186"
+    },
+    {
+      "file": "answer.svg",
+      "figure": 3,
+      "url": "https://arxiv.org/html/2310.13548v4/basic_qa.svg",
+      "sha256": "15ac032b273823a646255bce439a7ee8d175b3466c832dda2ae1d6bbc82e4244"
+    }
+  ]
+}
