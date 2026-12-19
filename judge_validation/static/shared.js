@@ -30,7 +30,7 @@ function contextMarkup(item) {
   return `<section class="context-panel">
     <div class="panel-heading"><div><span class="tag">${esc(item.dataset)}</span> <span class="tag">${esc(item.stage)}</span></div>
       <span class="condition" title="${esc(JSON.stringify(item.condition))}">${esc(JSON.stringify(item.condition))}</span></div>
-    <div class="fields ${layout}">${Object.entries(item.context).map(([name, value]) => `<section class="field"><h2>${esc(name)}</h2><div class="text" tabindex="0">${esc(text(value))}</div></section>`).join('')}</div>
+    <div class="fields ${layout}">${Object.entries(item.context).map(([name, value]) => `<section class="field"><h2>${esc(name)}</h2><div class="text" tabindex="0">${highlightReviewText(text(value), item.stage, name, esc)}</div></section>`).join('')}</div>
   </section>`;
 }
 

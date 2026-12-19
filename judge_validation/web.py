@@ -11,6 +11,7 @@ from .data import STATIC
 def make_handler(store, page):
     assets = {"/": (page, "text/html; charset=utf-8"),
               "/shared.js": ("shared.js", "text/javascript; charset=utf-8"),
+              "/highlighting.js": ("highlighting.js", "text/javascript; charset=utf-8"),
               "/shared.css": ("shared.css", "text/css; charset=utf-8")}
 
     class Handler(BaseHTTPRequestHandler):
