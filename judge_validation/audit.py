@@ -4,6 +4,7 @@ import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
 import json
+from math import sqrt
 from pathlib import Path
 import random
 import threading
@@ -13,6 +14,21 @@ from . import web
 
 RESULTS_DIR = ROOT / "results"
 DEFAULT_VOTES = RESULTS_DIR / "judge_votes.jsonl"
+
+
+def wilson_interval(correct, total):
+    """Return the two-sided 95% Wilson interval, or None without resolved labels."""
+    if not 0 <= correct <= total:
+        raise ValueError("Expected 0 <= correct <= total")
+    if total == 0:
+        return None
+    z = 1.959963984540054
+    proportion = correct / total
+    denominator = 1 + z * z / total
+    center = (proportion + z * z / (2 * total)) / denominator
+    half_width = z * sqrt(proportion * (1 - proportion) / total + z * z / (4 * total * total)) / denominator
+    return {"lower": 0.0 if correct == 0 else max(0.0, center - half_width),
+            "upper": 1.0 if correct == total else min(1.0, center + half_width)}
 
 
 def load_dataset(results_path, votes_path):
@@ -41,9 +57,10 @@ class AuditStore:
     def _stats(self, items):
         reviewed = [item for item in items if item["id"] in self.votes]
         resolved = [item for item in reviewed if self.votes[item["id"]]["label"] != "UNSURE"]
+        correct = sum(self.votes[item["id"]]["label"] == item["label"] for item in resolved)
         return {"available": len(items), "reviewed": len(reviewed), "resolved": len(resolved),
-                "correct": sum(self.votes[item["id"]]["label"] == item["label"] for item in resolved),
-                "unsure": len(reviewed) - len(resolved)}
+                "correct": correct, "unsure": len(reviewed) - len(resolved),
+                "wilson95": wilson_interval(correct, len(resolved))}
 
     def _payload(self, query):
         filtered = self._filtered(query)
@@ -63,7 +80,7 @@ class AuditStore:
                 "judges": sorted({entry["judge"] for entry in self.items}),
                 "datasets": sorted({entry["dataset"] for entry in self.items}),
                 "stages": sorted({entry["stage"] for entry in self.items}),
-                "stats": self._stats(filtered), "breakdown": breakdown,
+                "stats": self._stats(filtered), "overall_stats": self._stats(self.items), "breakdown": breakdown,
                 "total": len(pool), "index": index, "item": item,
                 "vote": self.votes.get(item["id"]) if item else None,
                 "ignored_votes": sum(key not in self.by_id for key in self.votes),

@@ -20,6 +20,7 @@
     <label><span>Show</span><select id="mode"><option value="pending">Unreviewed</option><option value="reviewed">Reviewed</option><option value="all">All items</option></select></label>
     <button id="breakdown">Accuracy breakdown</button>
   </div>
+  <div class="audit-progress" aria-live="polite"><strong id="review-count"></strong><span class="muted" id="filter-count" hidden></span></div>
   <p class="muted" id="stats"></p>
 </header>
 <p id="error" role="alert"></p>
@@ -35,8 +36,8 @@
 </dialog>
 <dialog id="stats-dialog" aria-labelledby="stats-title">
   <div class="panel-heading"><h2 id="stats-title">Reviewed-sample accuracy</h2><button id="close-stats">Close ×</button></div>
-  <p class="muted">UNSURE is excluded from accuracy. Feedback ties count as a judge mismatch.</p>
-  <table><thead><tr><th>Judge</th><th>Dataset</th><th>Stage</th><th>Accuracy</th><th>Reviewed</th><th>Unsure</th></tr></thead><tbody id="stats-rows"></tbody></table>
+  <p class="muted">95% Wilson intervals use resolved labels only. UNSURE is excluded from accuracy and intervals. Feedback ties count as a judge mismatch.</p>
+  <table><thead><tr><th>Judge</th><th>Dataset</th><th>Stage</th><th>Accuracy</th><th>95% Wilson CI</th><th>Reviewed</th><th>Unsure</th></tr></thead><tbody id="stats-rows"></tbody></table>
 </dialog>
 </body>
 </html>

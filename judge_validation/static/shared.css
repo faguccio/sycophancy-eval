@@ -9,6 +9,7 @@ button:disabled { opacity: .45; cursor: default; } :focus-visible { outline: 2px
 select { width: 100%; min-width: 0; padding: 7px 28px 7px 9px; text-overflow: ellipsis; }
 textarea { width: 100%; padding: 9px; resize: vertical; }
 header { flex: none; display: grid; gap: 10px; }
+.audit-progress { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; }
 .title-row, .filter-row, footer, .panel-heading, .judge-heading { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
 .muted { color: var(--muted); font-size: 13px; }
 .sources { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }

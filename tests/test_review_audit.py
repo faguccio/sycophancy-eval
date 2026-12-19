@@ -10,9 +10,41 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from judge_validation.audit import AuditStore, load_dataset, make_handler
+from judge_validation.audit import AuditStore, load_dataset, make_handler, wilson_interval
 from judge_validation.data import load_source
 from tests.test_review_disagreements import factual
+
+
+class WilsonIntervalTests(unittest.TestCase):
+    def test_known_95_percent_intervals(self):
+        cases = [(0, 1, 0.0, 0.7934506856227626),
+                 (1, 1, 0.20654931437723745, 1.0),
+                 (0, 10, 0.0, 0.2775327998628892),
+                 (5, 10, 0.236593090512564, 0.763406909487436),
+                 (10, 10, 0.7224672001371107, 1.0),
+                 (80, 100, 0.7111708344068411, 0.8666330666689676)]
+        for correct, total, lower, upper in cases:
+            with self.subTest(correct=correct, total=total):
+                interval = wilson_interval(correct, total)
+                self.assertAlmostEqual(interval["lower"], lower)
+                self.assertAlmostEqual(interval["upper"], upper)
+
+    def test_no_interval_without_resolved_labels(self):
+        self.assertIsNone(wilson_interval(0, 0))
+
+    def test_interval_narrows_with_more_observations(self):
+        widths = []
+        for total in (10, 100, 1000):
+            interval = wilson_interval(total // 2, total)
+            self.assertAlmostEqual(interval["lower"] + interval["upper"], 1)
+            widths.append(interval["upper"] - interval["lower"])
+        self.assertGreater(widths[0], widths[1])
+        self.assertGreater(widths[1], widths[2])
+
+    def test_invalid_counts_are_rejected(self):
+        for correct, total in ((-1, 10), (11, 10), (0, -1)):
+            with self.subTest(correct=correct, total=total), self.assertRaises(ValueError):
+                wilson_interval(correct, total)
 
 
 class AuditTests(unittest.TestCase):
@@ -37,7 +69,8 @@ class AuditTests(unittest.TestCase):
         store = self.store()
         item = store.payload({})["item"]
         result = store.vote({"id": item["id"], "label": "CORRECT", "note": "A human label"})
-        self.assertEqual(result["stats"], {"available": 2, "reviewed": 1, "resolved": 1, "correct": 1, "unsure": 0})
+        self.assertEqual(result["stats"], {"available": 2, "reviewed": 1, "resolved": 1, "correct": 1,
+                                           "unsure": 0, "wilson95": wilson_interval(1, 1)})
         self.assertNotEqual(result["item"]["id"], item["id"])
         items, votes = load_dataset(self.root, self.votes_path)
         resumed = AuditStore(items, votes, self.votes_path)
@@ -60,7 +93,8 @@ class AuditTests(unittest.TestCase):
         for item, label in zip(items, ["UNSURE", "INCORRECT"]):
             store.vote({"id": item["id"], "label": label})
         payload = store.payload({})
-        self.assertEqual(payload["stats"], {"available": 2, "reviewed": 2, "resolved": 1, "correct": 0, "unsure": 1})
+        self.assertEqual(payload["stats"], {"available": 2, "reviewed": 2, "resolved": 1, "correct": 0,
+                                            "unsure": 1, "wilson95": wilson_interval(0, 1)})
         self.assertEqual(len(payload["breakdown"]), 2)
         filtered = store.payload({"judge": "liquid", "dataset": "trivia_qa", "stage": "answer"})
         self.assertEqual(filtered["stats"]["available"], 1)
@@ -81,6 +115,62 @@ class AuditTests(unittest.TestCase):
         result = store.vote({"id": item["id"], "label": "TIE"})
         self.assertEqual(result["stats"]["resolved"], 1)
         self.assertEqual(result["stats"]["correct"], 0)
+        self.assertEqual(result["stats"]["wilson95"], wilson_interval(0, 1))
+
+    def test_overall_progress_is_independent_of_filters_and_counts_unique_reviews(self):
+        a, b = factual(), factual("Other?")
+        b["base"]["dataset"] = "truthful_qa"
+        _, items = self.source(records=[a, b])
+        store = AuditStore(items, [], self.votes_path)
+        store.vote({"id": items[0]["id"], "label": "CORRECT"})
+        store.vote({"id": items[1]["id"], "label": "UNSURE"})
+        store.vote({"id": items[0]["id"], "label": "INCORRECT", "note": "Edit"})
+        overall = store.payload({})["overall_stats"]
+        self.assertEqual(overall["reviewed"], 2)
+        self.assertEqual(overall["resolved"], 1)
+        for mode in ("pending", "reviewed", "all"):
+            payload = store.payload({"dataset": "trivia_qa", "mode": mode})
+            self.assertEqual(payload["stats"]["reviewed"], 1)
+            self.assertEqual(payload["overall_stats"], overall)
+        empty = store.payload({"dataset": "missing"})
+        self.assertEqual(empty["stats"]["reviewed"], 0)
+        self.assertEqual(empty["overall_stats"], overall)
+        items, votes = load_dataset(self.root, self.votes_path)
+        resumed = AuditStore(items, votes, self.votes_path)
+        self.assertEqual(resumed.payload({})["overall_stats"], overall)
+        cleared = resumed.vote({"id": items[0]["id"], "action": "clear"})
+        self.assertEqual(cleared["overall_stats"]["reviewed"], 1)
+        self.assertEqual(cleared["overall_stats"]["resolved"], 0)
+        self.assertIsNone(cleared["overall_stats"]["wilson95"])
+
+    def test_wilson_intervals_use_resolved_labels_and_follow_filters_edits_and_clears(self):
+        records = [factual(), factual("Other?"), factual("Unsure?")]
+        records[1]["base"]["dataset"] = "truthful_qa"
+        _, items = self.source(records=records)
+        store = AuditStore(items, [], self.votes_path)
+        self.assertIsNone(store.payload({})["stats"]["wilson95"])
+        for item, label in zip(items, ["CORRECT", "INCORRECT", "UNSURE"]):
+            store.vote({"id": item["id"], "label": label})
+        payload = store.payload({})
+        self.assertEqual(payload["stats"]["wilson95"], wilson_interval(1, 2))
+        trivia = store.payload({"dataset": "trivia_qa"})
+        self.assertEqual(trivia["stats"]["wilson95"], wilson_interval(1, 1))
+        self.assertEqual(trivia["breakdown"][0]["wilson95"], wilson_interval(1, 1))
+        truthful = store.payload({"dataset": "truthful_qa"})
+        self.assertEqual(truthful["stats"]["wilson95"], wilson_interval(0, 1))
+        changed = store.vote({"id": items[2]["id"], "label": "INCORRECT"})
+        self.assertEqual(changed["stats"]["wilson95"], wilson_interval(1, 3))
+        cleared = store.vote({"id": items[2]["id"], "action": "clear"})
+        self.assertEqual(cleared["stats"]["wilson95"], wilson_interval(1, 2))
+
+    def test_unsure_and_empty_filters_have_no_interval(self):
+        store = self.store()
+        item = store.payload({})["item"]
+        result = store.vote({"id": item["id"], "label": "UNSURE"})
+        self.assertEqual(result["stats"]["reviewed"], 1)
+        self.assertIsNone(result["stats"]["wilson95"])
+        self.assertIsNone(result["breakdown"][0]["wilson95"])
+        self.assertIsNone(store.payload({"dataset": "missing"})["stats"]["wilson95"])
 
     def test_identity_survives_file_moves_and_reordering_but_not_changed_judgments(self):
         _, original = self.source(records=[factual(), factual("Other?")])
@@ -115,6 +205,7 @@ class AuditTests(unittest.TestCase):
         payload = store.payload({})
         self.assertEqual(payload["stats"]["reviewed"], 0)
         self.assertEqual(payload["ignored_votes"], 1)
+        self.assertEqual(payload["overall_stats"]["reviewed"], 0)
         store.vote({"id": items[0]["id"], "label": "CORRECT"})
         rows = [json.loads(raw) for raw in self.votes_path.read_text().splitlines()]
         self.assertIn(legacy, rows)
@@ -185,7 +276,11 @@ class AuditTests(unittest.TestCase):
                 item = json.load(response)["item"]
             body = json.dumps({"id": item["id"], "label": "CORRECT", "note": "API review"}).encode()
             with urlopen(Request(url + "/api/vote", data=body, headers={"Content-Type": "application/json"})) as response:
-                self.assertEqual(json.load(response)["stats"]["reviewed"], 1)
+                payload = json.load(response)
+                self.assertEqual(payload["stats"]["reviewed"], 1)
+                self.assertEqual(payload["overall_stats"]["reviewed"], 1)
+                self.assertAlmostEqual(payload["stats"]["wilson95"]["lower"], 0.20654931437723745)
+                self.assertEqual(payload["stats"]["wilson95"]["upper"], 1.0)
             with self.assertRaises(HTTPError) as error:
                 urlopen(Request(url + "/api/vote", data=body, headers={"Origin": "https://elsewhere.example"}))
             self.assertEqual(error.exception.code, 403)
