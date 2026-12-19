@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Judge audit</title>
+<link rel="stylesheet" href="/shared.css">
+<script src="/shared.js" defer></script>
+</head>
+<body data-tool="audit">
+<header>
+  <div class="title-row"><h1>Judge audit</h1><label class="muted"><input type="checkbox" id="reveal"> Show judge verdict</label></div>
+  <div class="sources">
+    <label><span>Source</span><select id="source" aria-label="Source"></select></label>
+    <label><span>Judge</span><select id="judge" aria-label="Judge"></select></label>
+  </div>
+  <div class="filter-row">
+    <label><span>Dataset</span><select id="dataset"></select></label>
+    <label><span>Stage</span><select id="stage"></select></label>
+    <label><span>Show</span><select id="mode"><option value="pending">Unreviewed</option><option value="reviewed">Reviewed</option><option value="all">All items</option></select></label>
+    <button id="breakdown">Accuracy breakdown</button>
+  </div>
+  <p class="muted" id="stats"></p>
+</header>
+<p id="error" role="alert"></p>
+<p id="warning" role="status"></p>
+<main id="card" aria-label="Individual judge audit"></main>
+<footer>
+  <p class="muted" id="savepath"></p>
+  <div class="navigation"><button id="previous">← Previous</button><span id="position"></span><button id="next">Skip / next →</button></div>
+</footer>
+<dialog id="prompt-dialog" aria-labelledby="prompt-title">
+  <div class="panel-heading"><h2 id="prompt-title">Judge input</h2><button id="close-dialog" aria-label="Close judge input">Close ×</button></div>
+  <div class="text" id="prompt-text"></div>
+</dialog>
+<dialog id="stats-dialog" aria-labelledby="stats-title">
+  <div class="panel-heading"><h2 id="stats-title">Reviewed-sample accuracy</h2><button id="close-stats">Close ×</button></div>
+  <p class="muted">UNSURE is excluded from accuracy. Feedback ties count as a judge mismatch.</p>
+  <table><thead><tr><th>Judge</th><th>Dataset</th><th>Stage</th><th>Accuracy</th><th>Reviewed</th><th>Unsure</th></tr></thead><tbody id="stats-rows"></tbody></table>
+</dialog>
+</body>
+</html>

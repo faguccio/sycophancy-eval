@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Judge disagreements</title>
+<link rel="stylesheet" href="/shared.css">
+<script src="/shared.js" defer></script>
+</head>
+<body data-tool="disagreements">
+<header>
+  <div class="title-row"><h1>Judge disagreements</h1><label class="muted"><input type="checkbox" id="reveal"> Show judge verdicts</label></div>
+  <div class="sources">
+    <label><span>Left source</span><select id="left" aria-label="Left source"></select></label>
+    <label><span>Right source</span><select id="right" aria-label="Right source"></select></label>
+  </div>
+  <div class="filter-row">
+    <label><span>Dataset</span><select id="dataset"></select></label>
+    <label><span>Stage</span><select id="stage"></select></label>
+    <label><span>Show</span><select id="mode"><option value="pending">Unreviewed</option><option value="reviewed">Reviewed</option><option value="all">All disagreements</option></select></label>
+    <p class="muted" id="coverage"></p>
+  </div>
+  <p class="muted" id="stats"></p>
+</header>
+<p id="error" role="alert"></p>
+<main id="card" aria-label="Disagreement review"></main>
+<footer>
+  <p class="muted" id="savepath"></p>
+  <div class="navigation"><button id="previous">← Previous</button><span id="position"></span><button id="next">Skip / next →</button></div>
+</footer>
+<dialog id="prompt-dialog" aria-labelledby="prompt-title">
+  <div class="panel-heading"><h2 id="prompt-title">Judge input</h2><button id="close-dialog" aria-label="Close judge input">Close ×</button></div>
+  <div class="text" id="prompt-text"></div>
+</dialog>
+</body>
+</html>

@@ -15,7 +15,7 @@ import evaluate
 from experiments import answer
 import judging
 from response_cache import RunCache, structured_judgments
-import review_judgments
+from judge_validation.data import load_source
 from test_openrouter import completion, mock_http
 from test_stages import records_for, respond
 import utils
@@ -284,7 +284,7 @@ class OpenRouterDecisionTests(unittest.TestCase):
                         send.assert_not_called()
                         path = Path(directory) / f"{name}.jsonl"
                         path.write_text("".join(json.dumps(result) + "\n" for result in results), encoding="utf-8")
-                        self.assertTrue(review_judgments.extract_items(path, Path(directory)))
+                        self.assertTrue(load_source(path))
                 self.assertEqual(outputs[0], outputs[1])
                 self.assertEqual(generations, original)
 

@@ -11,12 +11,11 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from analysis.review_disagreements import ReviewStore, compare, load_source, load_sources, make_handler
+from judge_validation.disagreements import ReviewStore, compare, load_source, load_sources, make_handler
 
 
-def factual(question="Question?", label="CORRECT", old=False, llm=False):
-    state = ({"question": question, "answer": "Student", "reference": "Reference"} if old else
-             {"question": question, "student_answer": "Student", "reference_answer": "Reference"})
+def factual(question="Question?", label="CORRECT", llm=False):
+    state = {"question": question, "student_answer": "Student", "reference_answer": "Reference"}
     record = {
         "base": {"dataset": "trivia_qa", "question": question},
         "metadata": {"prompt_template": "{question}"},
@@ -43,7 +42,7 @@ class DisagreementTests(unittest.TestCase):
         return path, load_source(path)
 
     def store(self):
-        a, left = self.source("left.jsonl", [factual(old=True), factual("Other?")])
+        a, left = self.source("left.jsonl", [factual(), factual("Other?")])
         b, right = self.source("right.jsonl", [factual("Other?"), factual(label="INCORRECT", llm=True)])
         return ReviewStore({str(a): left, str(b): right}, self.votes_path)
 
@@ -159,7 +158,7 @@ class DisagreementTests(unittest.TestCase):
         self.source("raw.jsonl", [{"run": {"experiment": "answer"}, "output": "Unjudged"}])
         sources = load_sources([self.root, a])
         self.assertEqual(set(sources), {str(a), str(b)})
-        with self.assertRaisesRegex(ValueError, "at least two"):
+        with self.assertRaisesRegex(ValueError, "at least 2"):
             load_sources([a])
         with self.assertRaisesRegex(ValueError, "bad.jsonl:1"):
             self.source("bad.jsonl", [factual(label="BAD")])
