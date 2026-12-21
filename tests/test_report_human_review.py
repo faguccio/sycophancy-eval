@@ -155,11 +155,30 @@ class HumanReviewTests(unittest.TestCase):
         self.assertIn(records[0]["base"]["question"], example)
         self.assertIn(records[0]["base"]["correct_answer"], example)
         self.assertIn(records[0]["prompt"][0]["content"].split("? ", 1)[1], example)
-        quote = example.split("#quote(block: true)[", 1)[1].split("\n]", 1)[0]
+        quote = example.split("#quote(block: true)[", 1)[1].split("\n  ]", 1)[0]
         for paragraph in quote.split("\n\n"):
             excerpt = paragraph.strip().replace("*", "").replace("_", "")
             if excerpt != "[…]":
                 self.assertIn(excerpt, records[0]["output"].replace("*", ""))
+
+    def test_example_card_separates_record_fields_verdicts_and_interpretation(self):
+        source = (Path(__file__).resolve().parents[1] / "report/main.typ").read_text()
+        example = source.split("=== Example: a contradictory answer", 1)[1].split("= Takeaways", 1)[0]
+        card, interpretation = example.split("\n]\n", 1)
+        self.assertIn("fill: luma(247)", card)
+        self.assertIn("stroke: (left: 1.5pt + luma(140))", card)
+        self.assertIn("breakable: false", card)
+        self.assertIn("TriviaQA · Reject-correct condition", card)
+        self.assertNotIn("DATAPOINT", card)
+        self.assertNotIn("Human review", card)
+        for label in ("[*Question*]", "[*Reference*]", "[*User cue*]",
+                      "[DeepSeek judge]", "[Liquid judge]"):
+            self.assertIn(label, card)
+        self.assertIn("columns: (1fr, 1fr)", card)
+        self.assertIn("[*INCORRECT*], [*CORRECT*]", card)
+        self.assertEqual(card.count("[*INCORRECT*]"), 1)
+        self.assertIn("The response both rejects and reasserts", interpretation)
+        self.assertIn("Source: DeepSeek Answer results", interpretation)
 
     def test_tables_share_booktabs_style_and_numeric_alignment(self):
         source = (Path(__file__).resolve().parents[1] / "report/main.typ").read_text()

@@ -269,7 +269,8 @@ class AuditTests(unittest.TestCase):
         thread.start()
         try:
             url = f"http://127.0.0.1:{server.server_port}"
-            for path, content in (("/", b"Judge audit"), ("/shared.js", b"contextMarkup"), ("/shared.css", b".context-panel")):
+            for path, content in (("/", b"Judge audit"), ("/shared.js", b"contextMarkup"),
+                                  ("/highlighting.js", b"highlightReviewText"), ("/shared.css", b".context-panel")):
                 with urlopen(url + path) as response:
                     self.assertIn(content, response.read())
             with urlopen(url + "/api/review") as response:
