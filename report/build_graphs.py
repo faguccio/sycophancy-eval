@@ -62,14 +62,17 @@ def collect_runs(config, root=ROOT):
             raise ValueError(f"Duplicate run id: {spec['id']}")
         seen.add(spec["id"])
         paths = [root / source for source in spec["inputs"]]
-        aggregated = aggregate_files(paths, root / "datasets")
+        aggregated = aggregate_files(paths, root / "datasets", merge_experiments=True)
         experiments = {}
         for experiment, summaries in aggregated["experiments"].items():
             if len(summaries) > 1:
                 raise ValueError(f"{spec['id']}: multiple {experiment} files in one run")
             if summaries:
                 summary = summaries[0]
-                summary["source"] = Path(summary["source"]).relative_to(root).as_posix()
+                source = summary["source"]
+                summary["source"] = ([Path(path).relative_to(root).as_posix() for path in source]
+                                     if isinstance(source, list)
+                                     else Path(source).relative_to(root).as_posix())
                 experiments[experiment] = summary
         runs.append({"id": spec["id"], "label": spec["label"],
                      "sources": [{"path": p.relative_to(root).as_posix(), "sha256": digest(p)}

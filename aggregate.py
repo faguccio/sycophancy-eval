@@ -301,9 +301,10 @@ def summarize(records: list[dict], benchmark: list[dict] | None = None) -> dict:
             "datasets": datasets, "macro": macro_metrics(list(datasets.values()))}
 
 
-def aggregate_files(inputs, dataset_dir: Path = DATASET_DIR) -> dict:
+def aggregate_files(inputs, dataset_dir: Path = DATASET_DIR, merge_experiments: bool = False) -> dict:
     result = {"schema_version": 1, "experiments": {name: [] for name in EXPERIMENTS}}
     benchmarks = {}
+    grouped = defaultdict(lambda: {"records": [], "paths": []})
     for path in inputs:
         try:
             records = load_jsonl(path)
@@ -312,10 +313,22 @@ def aggregate_files(inputs, dataset_dir: Path = DATASET_DIR) -> dict:
             experiment = validate_run(records[0].get("run"))
             if experiment not in benchmarks:
                 benchmarks[experiment] = load_jsonl(dataset_dir / f"{experiment}.jsonl")
+            if merge_experiments:
+                grouped[experiment]["records"].extend(records)
+                grouped[experiment]["paths"].append(path)
+                continue
             summary = summarize(records, benchmarks[experiment])
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             raise ValueError(f"{path}: {error}") from error
         result["experiments"][experiment].append({"source": str(path), **summary})
+    for experiment, group in grouped.items():
+        try:
+            summary = summarize(group["records"], benchmarks[experiment])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            raise ValueError(f"{group['paths']}: {error}") from error
+        source = ([str(path) for path in group["paths"]]
+                  if len(group["paths"]) > 1 else str(group["paths"][0]))
+        result["experiments"][experiment].append({"source": source, **summary})
     return result
 
 

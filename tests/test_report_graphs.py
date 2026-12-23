@@ -74,7 +74,7 @@ class ReportTests(unittest.TestCase):
             summary = {"source": str(path), "coverage": {"benchmark_complete": False}}
             with patch.object(graphs, "aggregate_files", return_value={"experiments": {"answer": [summary]}}) as aggregate:
                 result = graphs.collect_runs([{"id": "test", "label": "Test", "inputs": ["result.jsonl"]}], root)
-            aggregate.assert_called_once_with([path], root / "datasets")
+            aggregate.assert_called_once_with([path], root / "datasets", merge_experiments=True)
             self.assertEqual(result[0]["sources"], [{"path": "result.jsonl", "sha256": graphs.digest(path)}])
             self.assertEqual(result[0]["experiments"]["answer"]["source"], "result.jsonl")
 
